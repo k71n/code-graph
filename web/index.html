@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codemap</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<canvas id="c" tabindex="0" role="application" aria-label="Code map. Arrow keys pan, plus and minus zoom. Use search to jump to a symbol; details open in the side panel."></canvas>
+<div id="live" class="sr" role="status" aria-live="polite"></div>
+
+<nav id="rail" aria-label="Views">
+  <a href="/" id="logo" title="codemap home" aria-label="codemap home"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></a>
+  <button data-view="files" aria-pressed="false" aria-controls="explorer" aria-label="Explorer" title="Explorer (e)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H8a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z"/><path d="M15 3v4h4M4 7v13a1 1 0 0 0 1 1h10"/></svg></button>
+  <button data-view="search" aria-pressed="false" aria-controls="explorer" aria-label="Search" title="Search (/)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
+  <button data-view="chat" aria-pressed="false" aria-controls="explorer" aria-label="Ask AI" title="Ask AI (a)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/><path d="M8 10h8M8 13h5"/></svg></button>
+  <button data-view="servers" aria-pressed="false" aria-controls="explorer" aria-label="Languages" title="Languages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
+  <span></span>
+  <button data-view="settings" aria-pressed="false" aria-controls="explorer" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+</nav>
+
+<aside id="explorer" aria-label="Side panel">
+  <section data-pane="files">
+    <div class="exh"><h2>Explorer</h2><div>
+      <button id="open" class="ib" title="Open folder (o)" aria-label="Open folder"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18V6a1 1 0 0 1 1-1h5l2 2h8a1 1 0 0 1 1 1v2M3 18l2.5-7H22l-2.5 8H4a1 1 0 0 1-1-1z"/></svg></button>
+      <button id="refresh" class="ib" title="Re-read the code from disk (r)" aria-label="Refresh"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 11a8 8 0 1 0-1 5M20 4v7h-7"/></svg></button>
+    </div></div>
+    <input id="exq" type="search" aria-label="Filter the file list" placeholder="Filter files…" autocomplete="off" spellcheck="false">
+    <div class="exsum"><span id="exsum"></span><button id="exall" class="tb">All</button><button id="exnone" class="tb">None</button></div>
+    <div id="extree"></div>
+  </section>
+  <section data-pane="search" hidden>
+    <div class="exh"><h2>Search</h2></div>
+    <input id="q" type="search" role="combobox" aria-label="Search symbols and files" aria-expanded="false" aria-controls="results" aria-autocomplete="list" placeholder="Symbols and files" autocomplete="off" spellcheck="false">
+    <div id="results" role="listbox" aria-label="Search results" hidden></div>
+  </section>
+  <section data-pane="chat" hidden>
+    <div class="exh"><h2>Ask AI</h2><div><button id="chatnew" class="tb" title="Forget this conversation">New chat</button></div></div>
+    <div id="chatlog" aria-live="polite"></div>
+    <form id="chatform">
+      <textarea id="chatinput" rows="2" aria-label="Your question" placeholder="Ask about this code"></textarea>
+      <div class="bar2">
+        <button id="chatmodel" type="button" title="Change provider or model"></button>
+        <button id="chatsend" type="submit" aria-label="Send" title="Send (Enter)" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5M6 11l6-6 6 6"/></svg></button>
+        <button id="chatstop" type="button" aria-label="Stop" title="Stop" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg></button>
+      </div>
+    </form>
+  </section>
+  <section data-pane="servers" hidden>
+    <div class="exh"><h2>Languages</h2></div>
+    <div id="servers"></div>
+  </section>
+  <section data-pane="settings" hidden>
+    <div class="exh"><h2>Settings</h2></div>
+    <div id="settings">
+      <label><span>Location path</span><input type="checkbox" id="setcrumbs"></label>
+      <label><span>Details panel <kbd>]</kbd></span><input type="checkbox" id="setdetails"></label>
+      <label><span>Open files in</span><select id="seteditor"><option value="vscode">VS Code</option><option value="vscodium">VSCodium</option><option value="cursor">Cursor</option><option value="windsurf">Windsurf</option></select></label>
+      <div id="aisettings"></div>
+      <h3>Mouse and keys</h3>
+      <dl>
+        <dt>Scroll</dt><dd>zoom</dd><dt>Drag</dt><dd>pan</dd><dt>Click a name</dt><dd>definition and uses</dd>
+        <dt>Ctrl + click</dt><dd>go to definition</dd><dt>Double-click</dt><dd>zoom into it</dd>
+        <dt><kbd>/</kbd></dt><dd>search</dd><dt><kbd>a</kbd></dt><dd>ask AI</dd><dt><kbd>e</kbd></dt><dd>explorer</dd><dt><kbd>0</kbd></dt><dd>fit all</dd>
+        <dt><kbd>o</kbd></dt><dd>open folder</dd><dt><kbd>r</kbd></dt><dd>refresh</dd><dt><kbd>Alt ←</kbd></dt><dd>back</dd>
+      </dl>
+    </div>
+  </section>
+</aside>
+
+<aside id="panel" aria-label="Details" hidden></aside>
+<button id="showright" class="edge" title="Show details (])" aria-label="Show details" hidden>«</button>
+
+<div id="empty" hidden>No files are shown. Tick some in the explorer.</div>
+
+<footer id="statusbar">
+  <nav id="crumbs" aria-label="Location in the code map"></nav>
+  <button id="flowchip" class="tb" title="Remove the flow from the map" hidden><span></span> ×</button>
+  <button id="home" class="tb" title="Fit everything (0)">Fit all</button>
+</footer>
+<div id="status" hidden><span id="statust"></span><i class="bar"></i></div>
+<div id="loading">Loading map…</div>
+<div id="tip" hidden></div>
+
+<script src="/picker.js" type="module"></script>
+<script src="/app.js" type="module"></script>
+</body>
+</html>

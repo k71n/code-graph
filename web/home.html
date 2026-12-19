@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>codemap</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body class="home">
+<main>
+  <header>
+    <h1>codemap</h1>
+    <p>An infinite-zoom map of your code.</p>
+  </header>
+  <div class="actions">
+    <button id="open" class="primary">Open folder</button>
+    <a id="current" href="/map" hidden></a>
+  </div>
+  <section id="recentbox" hidden>
+    <h2>Recent folders</h2>
+    <ul id="recent"></ul>
+  </section>
+  <section id="servers"></section>
+</main>
+<script src="/home.js" type="module"></script>
+</body>
+</html>

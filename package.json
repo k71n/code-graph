@@ -1,0 +1,28 @@
+{
+  "name": "codemap",
+  "version": "0.1.0",
+  "description": "Turn a TS/JS codebase into an explorable infinite-zoom map, with connections from a real language server",
+  "scripts": {
+    "start": "node bin/codemap.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "module",
+  "dependencies": {
+    "@langchain/anthropic": "^1.6.10",
+    "@langchain/core": "^1.5.6",
+    "@langchain/google": "^0.2.22",
+    "@langchain/langgraph": "^1.8.1",
+    "@langchain/openai": "^1.9.0",
+    "langchain": "^1.6.13",
+    "pyright": "^1.1.414",
+    "typescript": "^5.9.3",
+    "typescript-language-server": "^6.1.0",
+    "zod": "^4.6.7"
+  },
+  "bin": {
+    "codemap": "bin/codemap.mjs"
+  }
+}
