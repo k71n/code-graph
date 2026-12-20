@@ -82,7 +82,7 @@ export function mountChat({ context, stepCode, showStep, showPath, showHop, clea
   function draw() {
     const atEnd = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
     flows.length = 0; runs.length = 0;
-    log.innerHTML = messages.map(messageHtml).join('') || `<div class="hello">Ask how something works, for example “how is an issue created? show me the flow”. The answer can use the symbols, the call graph and the code of this folder, and that code is sent to the model you pick in Settings.</div>`;
+    log.innerHTML = messages.map(messageHtml).join('') || `<div class="hello">What do you want to know about this code?</div>`;
     mark();
     if (atEnd) log.scrollTop = log.scrollHeight;
   }

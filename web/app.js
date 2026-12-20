@@ -98,6 +98,124 @@ function rebuildEdges() {
     const e = lca.edges.get(key);
     if (e) e.n++; else lca.edges.set(key, { a: sa, b: sb, n: 1 });
   }
+  (function pick(d) { if (d.children) { restLines(d); d.children.forEach(pick); } })(root);
+  hoverCache = null;
+}
+
+// What is drawn for a folder with nothing selected. Placement already says who imports whom (left to right), so only
+// lines that add something are kept: two-way imports, then the strongest few of the rest. Lines into what most
+// siblings import become a "used by N" note, and lines a longer path already implies are left out.
+const MAX_REST = 8;
+function restLines(d) {
+  const kids = d.children.filter((c) => c.vis).length, all = [...d.edges.values()];
+  const from = new Map(), pairs = new Set(all.map((e) => e.a.name + '\0' + e.b.name));
+  for (const e of all) from.set(e.b, (from.get(e.b) || 0) + 1);
+  d.usedBy = new Map([...from].filter(([, n]) => n >= 3 && n >= (kids - 1) / 2));
+  const mutual = [], plain = [];
+  for (const e of all) {
+    if (!pairs.has(e.b.name + '\0' + e.a.name)) { if (!d.usedBy.has(e.b)) plain.push(e); }
+    else if (e.a.name < e.b.name) mutual.push({ ...e, mutual: true });
+  }
+  const next = new Map();
+  for (const e of plain) { if (!next.has(e.a)) next.set(e.a, []); next.get(e.a).push(e.b); }
+  const reaches = (a, b, skip) => { // is there a path from a to b other than the direct line
+    const seen = new Set(), todo = [a];
+    while (todo.length) {
+      const x = todo.pop();
+      for (const y of next.get(x) || []) {
+        if (skip && x === a && y === b) continue;
+        if (y === b) return true;
+        if (!seen.has(y)) { seen.add(y); todo.push(y); }
+      }
+    }
+    return false;
+  };
+  // inside a cycle every line "implies" the others, so those are all kept
+  const needed = plain.filter((e) => reaches(e.b, e.a) || !reaches(e.a, e.b, true));
+  d.rest = [...mutual, ...needed.sort((x, y) => y.n - x.n).slice(0, MAX_REST)];
+}
+
+// The folder being read: the deepest one that fills much of the view. Only its lines are drawn.
+let focusDir = null, hoverNode = null, hoverCache = null;
+function findFocus() {
+  const x = (cxView() - view.tx) / view.z, y = (H / 2 - view.ty) / view.z, big = 0.6 * Math.max(availW(), H) / view.z;
+  let d = root;
+  for (;;) {
+    const kids = d.children.filter((c) => c.vis);
+    // a child that is most of its folder is where the reading starts, however small it is on screen
+    const into = kids.find((c) => c.w * c.h > 0.6 * d.w * d.h) || kids.find((c) => x >= c.ax && x <= c.ax + c.w && y >= c.ay && y <= c.ay + c.h && Math.max(c.w, c.h) >= big);
+    if (!into || into.type !== 'dir' || into.w * view.z < 110) return d; // its contents are not drawn yet
+    d = into;
+  }
+}
+// the smallest box under the pointer that is big enough to point at; not the folder being read, or one around it
+function itemAt(x, y) {
+  let n = root;
+  while (n.children && (n === root || n.w * view.z >= 110)) { // narrower than this, a folder's contents are not drawn
+    const c = n.children.find((c) => c.vis && x >= c.ax && x <= c.ax + c.w && y >= c.ay && y <= c.ay + c.h && Math.max(c.w, c.h) * view.z >= 16);
+    if (!c) break;
+    n = c;
+  }
+  return n === root || n === focusDir || focusDir?.anc.includes(n) ? null : n;
+}
+
+// Everything one item imports, and everything that imports it, each drawn to the box beside it at that level.
+function linesOf(h) {
+  if (hoverCache?.h === h) return hoverCache.lines;
+  const inside = (f) => f === h || f.anc.includes(h), found = new Map();
+  for (const [a, b] of G.imports) {
+    const fa = fileNodes[a], fb = fileNodes[b];
+    if (!fa.vis || !fb.vis || inside(fa) === inside(fb)) continue;
+    const out = inside(fa), far = out ? fb : fa, chain = [...far.anc, far];
+    const other = chain.find((n, k) => n !== h.anc[k]), key = (out ? '>' : '<') + (other.path ?? other.name);
+    const e = found.get(key);
+    if (e) e.n++; else found.set(key, { other, out, n: 1 });
+  }
+  hoverCache = { h, lines: [...found.values()] };
+  return hoverCache.lines;
+}
+const hoverLines = () => (hoverNode && !sel && !flowMarks && hoverNode.vis && linesOf(hoverNode).length ? linesOf(hoverNode) : null);
+
+function drawHover() {
+  const lines = hoverLines();
+  if (!lines) return;
+  const z = view.z, r = nodeRect(hoverNode);
+  ctx.save(); ctx.fillStyle = 'rgba(6,8,13,0.55)'; ctx.beginPath();
+  ctx.rect(vis.x0 - 5, vis.y0 - 5, vis.x1 - vis.x0 + 10, vis.y1 - vis.y0 + 10);
+  for (const n of [hoverNode, ...new Set(lines.map((l) => l.other))]) ctx.rect(n.ax, n.ay, n.w, n.h);
+  ctx.fill('evenodd'); ctx.restore();
+  ctx.strokeStyle = '#e6ebf2'; ctx.lineWidth = px(2); rr(r.x, r.y, r.w, r.h, 14); ctx.stroke();
+  pill(hoverNode.name, r.x + px(4), r.y - px(6), px(12), '#e6ebf2');
+  for (const { other, out, n } of lines) {
+    const ro = nodeRect(other), col = out ? C_OUT : C_IN;
+    const [x1, y1] = rectEdge(r, ro.x + ro.w / 2, ro.y + ro.h / 2), [x2, y2] = rectEdge(ro, r.x + r.w / 2, r.y + r.h / 2);
+    const width = px(1.4 + Math.min(3, Math.sqrt(n) * 0.4));
+    if (out) curve(x1, y1, x2, y2, col, width, px(11), 0.08); else curve(x2, y2, x1, y1, col, width, px(11), 0.08);
+    ctx.strokeStyle = col; ctx.lineWidth = px(1.8); rr(ro.x, ro.y, ro.w, ro.h, 14); ctx.stroke();
+    if (Math.max(ro.w, ro.h) * z > 40) pill(other.name, ro.x + px(4), ro.y - px(6), px(12), col);
+  }
+}
+
+function drawRest(d) {
+  const z = view.z, vp = Math.max(W, H);
+  for (const e of d.rest) {
+    const ma = Math.max(e.a.w, e.a.h) * z, mb = Math.max(e.b.w, e.b.h) * z;
+    if (Math.max(ma, mb) < 24) continue;
+    const fade = 1 - clamp((Math.max(ma, mb) / vp - 0.5) / 0.9, 0, 1);
+    if (fade <= 0.02) continue;
+    const ra = nodeRect(e.a), rb = nodeRect(e.b);
+    if (!rectsTouch(ra, rb, vis)) continue;
+    const [x1, y1] = rectEdge(ra, rb.x + rb.w / 2, rb.y + rb.h / 2), [x2, y2] = rectEdge(rb, ra.x + ra.w / 2, ra.y + ra.h / 2);
+    const color = e.mutual ? '#f7768e' : '#8fa0bd', width = px(1) + px(Math.min(4, Math.sqrt(e.n) * 0.5)), head = px(7 + Math.min(e.n, 5));
+    ctx.globalAlpha = fade * (e.mutual ? 0.85 : clamp(0.4 + e.n * 0.03, 0, 0.75)) * curA * Math.min(e.a.a, e.b.a);
+    curve(x1, y1, x2, y2, color, width, head);
+    if (e.mutual) { const cx = (x1 + x2) / 2 - (y2 - y1) * 0.12, cy = (y1 + y2) / 2 + (x2 - x1) * 0.12; arrowHead(x1, y1, Math.atan2(y1 - cy, x1 - cx), head); }
+    ctx.globalAlpha = curA;
+  }
+  for (const [n, count] of d.usedBy) {
+    if (n.w * z < 70 || n.h * z < 40 || Math.max(n.w, n.h) * z > vp) continue;
+    pill(`used by ${count}`, n.ax + px(8), n.ay + n.h - px(8), px(11), '#aab6c9', Math.min(1, n.a));
+  }
 }
 const visFile = (j) => fileNodes[j].vis;
 const symVis = (j) => fileNodes[S[j].f].vis;
@@ -438,21 +556,7 @@ function drawDir(d, sw) {
   drawLabel(d);
   if (sw < 110) return; // too small to show contents: just the box and its name
   for (const c of d.children) drawNode(c);
-  // imports between the children of this folder
-  const vp = Math.max(W, H);
-  for (const e of d.edges.values()) {
-    const ma = Math.max(e.a.w, e.a.h) * z, mb = Math.max(e.b.w, e.b.h) * z;
-    if (Math.min(ma, mb) < 28) continue;
-    const big = Math.max(ma, mb) / vp;
-    const fade = 1 - clamp((big - 0.5) / 0.9, 0, 1);
-    if (fade <= 0.02) continue;
-    const ra = nodeRect(e.a), rb = nodeRect(e.b);
-    if (!rectsTouch(ra, rb, vis)) continue;
-    const [x1, y1] = rectEdge(ra, rb.x + rb.w / 2, rb.y + rb.h / 2), [x2, y2] = rectEdge(rb, ra.x + ra.w / 2, ra.y + ra.h / 2);
-    ctx.globalAlpha = fade * clamp(0.22 + e.n * 0.04, 0, 0.6) * curA * Math.min(e.a.a, e.b.a);
-    curve(x1, y1, x2, y2, '#8fa0bd', px(1) + px(Math.min(4, Math.sqrt(e.n) * 0.5)), px(7 + Math.min(e.n, 5)));
-    ctx.globalAlpha = curA;
-  }
+  if (d === focusDir && !hoverLines()) drawRest(d);
 }
 function rectsTouch(a, b, v) {
   const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x + a.w, b.x + b.w), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y + a.h, b.y + b.h);
@@ -695,7 +799,9 @@ function frame() {
   ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * view.tx, dpr * view.ty);
   vis = { x0: -view.tx / z, y0: -view.ty / z, x1: (W - view.tx) / z, y1: (H - view.ty) / z };
   labels = []; symTags = []; curA = 1;
+  focusDir = findFocus();
   drawNode(root);
+  drawHover();
   drawLabels();
   if (hoverWord && fileNodes[hoverWord.fi].vis && LH * z >= 6) { // underline the name that a click would inspect
     const n = fileNodes[hoverWord.fi];
@@ -1343,11 +1449,15 @@ cv.addEventListener('pointermove', (e) => {
   const changed = (hover && hover.sym) !== p.sym;
   hover = p.sym ? { sym: p.sym } : null;
   cv.classList.toggle('pointer', !!p.node || overTag);
+  const item = itemAt(wx, wy);
+  if (item !== hoverNode) { hoverNode = item; dirty = true; }
   const word = overTag ? null : wordAt(wx, wy, p.node);
   if (word?.fi !== hoverWord?.fi || word?.line !== hoverWord?.line || word?.col !== hoverWord?.col) { hoverWord = word; dirty = true; }
   const tip = $('#tip');
   if (p.node?.type === 'file' && LH * view.z >= 6) tip.hidden = true; // reading code: no box in the way
-  else if (p.sym && p.sym.k !== 'module') {
+  else if (item?.type === 'dir') { // what is under the pointer is not drawn at this size: name the box
+    tip.textContent = `${item.path}/`; tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, W - 360) + 'px'; tip.style.top = e.clientY + 14 + 'px';
+  } else if (p.sym && p.sym.k !== 'module') {
     const s = p.sym;
     const known = !G.lazy || liveState.get(s.i) === 'done';
     tip.innerHTML = `<b style="color:${KIND_COLOR[s.k]}">${esc(s.n)}</b> <span style="color:var(--dim)">${s.k}</span><br>` + (known ? `<span style="color:${C_IN}">${callCounts(s)[0]} callers</span> · <span style="color:${C_OUT}">${callCounts(s)[1]} calls</span>` : '<span style="color:var(--dim)">click to look up callers &amp; calls</span>');
@@ -1357,7 +1467,7 @@ cv.addEventListener('pointermove', (e) => {
   } else tip.hidden = true;
   if (changed) dirty = true;
 });
-cv.addEventListener('pointerleave', () => { $('#tip').hidden = true; });
+cv.addEventListener('pointerleave', () => { $('#tip').hidden = true; if (hoverNode) { hoverNode = null; dirty = true; } });
 cv.addEventListener('pointerup', (e) => {
   const wasDrag = drag && drag.moved; drag = null; cv.classList.remove('dragging');
   if (wasDrag) return;

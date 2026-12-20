@@ -117,6 +117,9 @@ Files of a language without a running server still appear on the map, without sy
 - **Other languages** use the language server's call hierarchy, looked up when you click a symbol.
 - **Import arrows** exist for TypeScript/JavaScript (honouring tsconfig paths), Python and C-family `#include`.
 - **Layout** follows imports: importers on the left, what they import on the right.
+- **With nothing selected** only the folder you are reading shows lines: two-way imports (red) and its 8 strongest others.
+  What most of its neighbours import says **used by N** instead. Point at a folder or file to see all of its imports
+  (orange) and importers (teal).
 
 The server listens on `127.0.0.1` only and rejects requests from other hosts and origins. Note that the page can open
 any folder your user can read.
