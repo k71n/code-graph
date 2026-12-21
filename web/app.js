@@ -1,6 +1,7 @@
-// codemap front end: an infinite zoom canvas. Folders -> files -> symbols -> readable code.
+// CodeGlobe front end: an infinite zoom canvas. Folders -> files -> symbols -> readable code.
 import { mountServers } from './servers.js';
 import { mountChat } from './chat.js';
+import { startFiles, fileCount, HUES } from './levels.js';
 const $ = (s) => document.querySelector(s);
 const cv = $('#c'), ctx = cv.getContext('2d');
 const MONO = 'ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace';
@@ -14,14 +15,23 @@ const C_USE = '#ffd166', C_DEF = '#7aa2f7';
 
 // ---------------------------------------------------------------- geometry constants
 const FS = 14, LH = 21, PAD = 26, CLIP = 140;
+const SPLIT = 600; // lines: a longer file is cut into columns, as one column would be a thin sliver on the map
 ctx.font = `${FS}px ${MONO}`;
 const CW = ctx.measureText('M'.repeat(100)).width / 100;
 const GUT = CW * 5;
+// The map has one view, the overview: folder shapes, each file one column. The older Boxes view is hidden, not removed;
+// set BOXES to true to see it.
+const BOXES = false;
+const OVERVIEW = !BOXES;
+const READABLE = 6; // overview: line height on screen from which functions can be pointed at
+const OPEN_AT = OVERVIEW ? 24 : 110; // screen width from which a folder's contents are drawn
 
 let G, S, root, fileNodes = [], W = 0, H = 0, dpr = 1;
 const view = { tx: 0, ty: 0, z: 1 };
 let selT0 = 0;
 let dirty = true, sel = null, hover = null, history = [], tween = null;
+// Walking from one function to its callers (or callees): where you started, the others to try, and what the pointer is on
+let trail = null, peek = null;
 let panelOpen = false;
 let panelHidden = localStorage.getItem('codemap.hideDetails') === '1';
 
@@ -76,6 +86,23 @@ function buildTree() {
   })(root, 0);
 }
 
+// Output of a build left beside its source (lib/x.js next to src/x.ts) would show every function twice.
+function compiledFiles() {
+  const stem = (path, from) => path.slice(from.length + 1).replace(/(\.d)?\.[cm]?[jt]sx?$/, '');
+  const found = [], under = (d) => d.children.flatMap((c) => (c.type === 'file' ? [c] : under(c)));
+  (function walk(d) {
+    const src = d.children.find((c) => c.type === 'dir' && c.name === 'src');
+    for (const out of d.children) {
+      if (!src || out.type !== 'dir' || !/^(lib|out|dist-.*|compiled)$/.test(out.name)) continue;
+      const sources = new Set(under(src).filter((n) => /(?<!\.d)\.[cm]?tsx?$/.test(n.name)).map((n) => stem(n.path, src.path)));
+      const files = under(out), built = files.filter((n) => /(\.d\.ts|\.[cm]?js)$/.test(n.name) && sources.has(stem(n.path, out.path)));
+      if (built.length > files.length * 0.8) found.push(...built);
+    }
+    for (const c of d.children) if (c.type === 'dir') walk(c);
+  })(root);
+  return found.map((n) => n.f);
+}
+
 // ---------------------------------------------------------------- visibility (driven by the explorer's checkboxes)
 function recomputeVis() {
   (function f(n) {
@@ -84,10 +111,21 @@ function recomputeVis() {
     return (n.vis = any);
   })(root);
 }
+// Which file uses which. The overview also counts calls, so folders that only talk by name (a frontend and its
+// cloud functions) still show a link.
+let linkList = null;
+function links() {
+  if (!OVERVIEW) return G.imports;
+  if (linkList) return linkList;
+  const found = new Map(G.imports.map((p) => [p[0] + '>' + p[1], p]));
+  for (const [a, b, , , how] of G.calls) if ((!how || how === 'name') && S[a].f !== S[b].f) found.set(S[a].f + '>' + S[b].f, [S[a].f, S[b].f]);
+  return (linkList = [...found.values()]);
+}
+
 // Aggregate imports between *visible* files onto the folder where both sides become siblings.
 function rebuildEdges() {
   (function clear(n) { if (n.children) { n.edges = new Map(); n.children.forEach(clear); } })(root);
-  for (const [a, b] of G.imports) {
+  for (const [a, b] of links()) {
     const fa = fileNodes[a], fb = fileNodes[b];
     if (!fa.vis || !fb.vis) continue;
     const ca = fa.anc, cb = fb.anc;
@@ -144,14 +182,14 @@ function findFocus() {
     const kids = d.children.filter((c) => c.vis);
     // a child that is most of its folder is where the reading starts, however small it is on screen
     const into = kids.find((c) => c.w * c.h > 0.6 * d.w * d.h) || kids.find((c) => x >= c.ax && x <= c.ax + c.w && y >= c.ay && y <= c.ay + c.h && Math.max(c.w, c.h) >= big);
-    if (!into || into.type !== 'dir' || into.w * view.z < 110) return d; // its contents are not drawn yet
+    if (!into || into.type !== 'dir' || into.w * view.z < OPEN_AT || !openness(into)) return d; // its contents are not drawn yet
     d = into;
   }
 }
 // the smallest box under the pointer that is big enough to point at; not the folder being read, or one around it
 function itemAt(x, y) {
   let n = root;
-  while (n.children && (n === root || n.w * view.z >= 110)) { // narrower than this, a folder's contents are not drawn
+  while (n.children && (n === root || (n.w * view.z >= OPEN_AT && openness(n) > 0.5))) { // narrower than this, a folder's contents are not drawn
     const c = n.children.find((c) => c.vis && x >= c.ax && x <= c.ax + c.w && y >= c.ay && y <= c.ay + c.h && Math.max(c.w, c.h) * view.z >= 16);
     if (!c) break;
     n = c;
@@ -163,7 +201,7 @@ function itemAt(x, y) {
 function linesOf(h) {
   if (hoverCache?.h === h) return hoverCache.lines;
   const inside = (f) => f === h || f.anc.includes(h), found = new Map();
-  for (const [a, b] of G.imports) {
+  for (const [a, b] of links()) {
     const fa = fileNodes[a], fb = fileNodes[b];
     if (!fa.vis || !fb.vis || inside(fa) === inside(fb)) continue;
     const out = inside(fa), far = out ? fb : fa, chain = [...far.anc, far];
@@ -224,12 +262,17 @@ const symVis = (j) => fileNodes[S[j].f].vis;
 function sizeFile(n) {
   let maxc = 20;
   for (const l of n.f.lines) if (l.length > maxc) maxc = l.length;
-  n.cols = Math.min(CLIP, maxc);
-  n.lw = PAD * 2 + GUT + n.cols * CW;
-  const bodyH = n.f.n * LH + PAD * 2;
+  n.cols = Math.min(CLIP, Math.max(OVERVIEW ? 60 : 0, maxc));
+  const one = PAD * 2 + GUT + n.cols * CW;
+  n.pc = n.f.n > SPLIT ? Math.ceil(Math.sqrt((n.f.n * LH) / (one * 1.2))) : 1; // columns, of `ph` lines each
+  n.ph = Math.ceil(n.f.n / n.pc); n.colW = GUT + (n.cols + 3) * CW;
+  n.lw = one + (n.pc - 1) * n.colW;
+  const bodyH = n.ph * LH + PAD * 2;
   n.header = 44; // room for the (screen-space) name tag
   n.bodyTop = n.header + PAD;
+  n.s = 1; n.left = PAD; // drawn at natural size
   n.lh = n.header + bodyH;
+  if (OVERVIEW) n.lh = Math.max(n.lh, n.lw * 0.4); // a few lines still make a card big enough to name
   if (n.w === undefined) { n.w = n.lw; n.h = n.lh; }
 }
 
@@ -325,17 +368,53 @@ function placeChildren(d) {
   return { cw, ch };
 }
 
+// The overview packs a folder into rows, those that use others first, each row centred and its items centred on each
+// other, so that nothing is lost in empty space. `placeChildren` above spreads them out by import depth instead.
+function packChildren(d) {
+  const kids = d.children.filter((c) => c.vis);
+  if (!kids.length) return { cw: 0, ch: 0 };
+  const lean = new Map();
+  for (const e of d.edges.values()) { lean.set(e.a, (lean.get(e.a) || 0) + e.n); lean.set(e.b, (lean.get(e.b) || 0) - e.n); }
+  const side = (c) => -Math.sign(lean.get(c) || 0);
+  const sorted = [...kids].sort((a, b) => side(a) - side(b) || (a.type === b.type ? b.lh - a.lh : a.type === 'dir' ? -1 : 1));
+  const area = kids.reduce((t, k) => t + k.lw * k.lh, 0), gap = Math.max(100, (d === root ? 0.06 : 0.035) * Math.sqrt(area));
+  const target = Math.max(Math.sqrt(area * 1.9), ...kids.map((k) => k.lw));
+  const rows = []; let row = null;
+  for (const k of sorted) {
+    if (!row || row.w + gap + k.lw > target) rows.push((row = { items: [], w: -gap, h: 0 }));
+    row.items.push(k); row.w += gap + k.lw; row.h = Math.max(row.h, k.lh);
+  }
+  const cw = Math.max(...rows.map((r) => r.w)); let y = 0;
+  for (const r of rows) {
+    let x = (cw - r.w) / 2;
+    for (const k of r.items) { k.x = x; k.y = y + (r.h - k.lh) / 2; x += k.lw + gap; }
+    y += r.h + gap;
+  }
+  return { cw, ch: y - gap };
+}
+
 function layoutDir(d) {
   for (const c of d.children) if (c.vis) c.type === 'dir' ? layoutDir(c) : sizeFile(c);
-  const { cw, ch } = placeChildren(d);
-  d.header = Math.max(44, 0.05 * Math.sqrt(cw * ch));
+  const { cw, ch } = OVERVIEW ? packChildren(d) : placeChildren(d);
+  d.header = Math.max(OVERVIEW ? 60 : 44, (OVERVIEW ? 0.08 : 0.05) * Math.sqrt(cw * ch));
   d.pad = Math.max(50, 0.03 * Math.sqrt(cw * ch));
-  d.lw = cw + d.pad * 2;
   d.lh = ch + d.header + d.pad;
+  d.lw = Math.max(cw + d.pad * 2, OVERVIEW ? d.lh * 0.45 : 0);
+  const off = (d.lw - cw - d.pad * 2) / 2;
+  if (off) for (const c of d.children) if (c.vis) c.x += off;
 }
 function setTargets(n, ax, ay) {
   n.tax = ax; n.tay = ay; n.tw = n.lw; n.th = n.lh;
   if (n.children) for (const c of n.children) if (c.vis) setTargets(c, ax + n.pad + c.x, ay + n.header + c.y);
+}
+
+// the two top folder levels get a colour from their name, everything inside keeps it
+function paint(d) {
+  if (d === root) d.hue = HUES[0];
+  for (const c of d.children) {
+    c.hue = c.type === 'dir' && c.depth <= 2 ? HUES[[...c.path].reduce((h, x) => (h * 31 + x.charCodeAt(0)) >>> 0, 7) % HUES.length] : d.hue;
+    if (c.children) paint(c);
+  }
 }
 
 // ---------------------------------------------------------------- animated relayout
@@ -387,6 +466,7 @@ function relayout({ first = false } = {}) {
   }
   if (root.vis) {
     layoutDir(root);
+    if (OVERVIEW) paint(root);
     rootCenter ||= { x: root.lw / 2, y: root.lh / 2 }; // the map stays centred on the same point
     setTargets(root, rootCenter.x - root.lw / 2, rootCenter.y - root.lh / 2);
   }
@@ -400,10 +480,28 @@ function relayout({ first = false } = {}) {
 }
 
 // ---------------------------------------------------------------- symbol geometry
-function symRect(s) {
-  const fn = fileNodes[s.f], inset = 6 + s.depth * 9;
-  return { x: fn.ax + inset, y: fn.ay + fn.bodyTop + s.s * LH, w: fn.w - inset * 2, h: (s.e - s.s + 1) * LH };
+// Where a line of a file is
+const colOf = (n, line) => Math.min(n.pc - 1, Math.floor(line / n.ph));
+function lineXY(n, line) {
+  const c = colOf(n, line);
+  return { x: n.ax + n.left + (c * n.colW + GUT) * n.s, y: n.ay + n.bodyTop + (line - c * n.ph) * LH * n.s };
 }
+// lines from..to as rectangles, one for each column they run through
+function spanRects(n, from, to, inset) {
+  const out = [], last = colOf(n, to), width = n.w - (n.pc - 1) * n.colW * n.s;
+  for (let c = colOf(n, from); c <= last; c++) {
+    const a = Math.max(from, c * n.ph), b = c === last ? to : (c + 1) * n.ph - 1;
+    out.push({ x: n.ax + c * n.colW * n.s + inset, y: n.ay + n.bodyTop + (a - c * n.ph) * LH * n.s, w: Math.max(1, width - inset * 2), h: (b - a + 1) * LH * n.s });
+  }
+  return out;
+}
+const within = (r, x, y) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+const bounds = (rs) => {
+  const x = Math.min(...rs.map((r) => r.x)), y = Math.min(...rs.map((r) => r.y));
+  return { x, y, w: Math.max(...rs.map((r) => r.x + r.w)) - x, h: Math.max(...rs.map((r) => r.y + r.h)) - y };
+};
+const symRects = (s) => spanRects(fileNodes[s.f], s.s, s.e, 6 + s.depth * 9);
+const symRect = (s) => symRects(s)[0]; // where it starts: what arrows and tags point at
 const symIsContainer = (s) => fileSyms[s.f].some((c) => c.p === s.i);
 const nodeRect = (n) => ({ x: n.ax, y: n.ay, w: n.w, h: n.h });
 const fileLabel = (s) => G.files[s.f].p;
@@ -424,7 +522,7 @@ const kwOf = (f) => KW_BY[f.lang] || KW_OTHER;
 const COL = ['#d0d7e0', '#ff8b84', '#a5d6ff', '#79c0ff', '#8d9aad', '#d2a8ff', '#ffa657']; // 0 txt 1 kw 2 str 3 num 4 comment 5 fn 6 type
 function tokenize(f) {
   const out = []; let inBlock = false;
-  const hash = f.lang === 'python' || f.lang === 'ruby', slash = !hash, kw = kwOf(f);
+  const hash = f.lang === 'python' || f.lang === 'ruby' || f.lang === 'terraform', slash = !hash, kw = kwOf(f);
   for (const line of f.lines) {
     const t = [], L = Math.min(line.length, CLIP); let i = 0;
     while (i < L) {
@@ -499,11 +597,17 @@ function drawLabels() {
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.font = `600 12px ${SANS}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
   const z = view.z; tagHits = [];
-  for (const { n, a: pa } of labels) {
+  for (const { n, a: pa, card, tile, haze } of labels) {
+    if (haze) { drawHazeName(n, pa); ctx.font = `600 12px ${SANS}`; continue; }
+    if (card) { drawCard(n, pa); ctx.font = `600 12px ${SANS}`; continue; }
+    if (tile) { drawTile(n, pa); ctx.font = `600 12px ${SANS}`; continue; }
+    if (OVERVIEW && n.type === 'dir') { ctx.textBaseline = 'middle'; drawTabName(n, pa); ctx.font = `600 12px ${SANS}`; continue; }
     const sw = n.w * z, sh = n.h * z;
     const a = clamp((sw - 60) / 40, 0, 1) * clamp((sh - 32) / 20, 0, 1) * pa;
     if (a < 0.02) continue;
-    const x = n.ax * z + view.tx + 6, y = n.ay * z + view.ty + 6;
+    // a folder or file shows its tag only once its own top strip can hold it, so tags never pile up
+    if (OVERVIEW && n.header * z < 14) continue;
+    const x = n.ax * z + view.tx + 6, y = n.ay * z + view.ty + (OVERVIEW ? Math.max(1, Math.min(6, (n.header * z - 22) / 2)) : 6);
     if (x > W || y > H || x + sw < 0 || y + 22 < 0) continue;
     const hideable = n !== root;
     let t = n.type === 'dir' ? (n === root ? n.name : n.name + '/') : n.name;
@@ -526,11 +630,10 @@ function drawLabels() {
     ctx.globalAlpha = 1;
   }
   // symbol tags: same idea, monospace; hidden once code lines are big enough to read the name there
-  const fade = 1 - clamp((LH * z - 5) / 3, 0, 1);
-  if (fade > 0.02) {
+  if (symTags.length) {
     ctx.font = `600 11.5px ${MONO}`;
     for (const { s, r, col, isSel, a: pa } of symTags) {
-      const sw = r.w * z, sh = r.h * z;
+      const sw = r.w * z, sh = r.h * z, fade = 1 - clamp((LH * fileNodes[s.f].s * z - 5) / 3, 0, 1);
       const a = clamp((sh - 18) / 12, 0, 1) * clamp((sw - 70) / 40, 0, 1) * fade * pa;
       if (a < 0.02) continue;
       const x = r.x * z + view.tx + 6, y = r.y * z + view.ty + 4;
@@ -548,15 +651,149 @@ function drawLabels() {
   ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * view.tx, dpr * view.ty);
 }
 
+// a folder's outline: a tab on the top left that holds its name, then the body
+const tabWidth = (d) => Math.min(d.w * 0.9, d.header * (0.38 * (d.name.length + 1) + 2.4));
+function folderPath(d) {
+  const { ax: x, ay: y, w, h } = d, top = y + d.header, tab = tabWidth(d), r = Math.min(px(9), d.header * 0.35);
+  ctx.beginPath();
+  ctx.moveTo(x, y + r); ctx.arcTo(x, y, x + r, y, r);
+  ctx.lineTo(x + tab - d.header * 0.8, y);
+  ctx.bezierCurveTo(x + tab - d.header * 0.35, y, x + tab - d.header * 0.45, top, x + tab, top);
+  ctx.arcTo(x + w, top, x + w, top + r, r);
+  ctx.arcTo(x + w, y + h, x + w - r, y + h, r);
+  ctx.arcTo(x, y + h, x, y + h - r, r);
+  ctx.closePath();
+}
+// the name written in the tab, growing with the folder up to a comfortable size
+function drawTabName(n, alpha) {
+  const z = view.z, tabH = n.header * z, size = Math.min(17, tabH * 0.66);
+  if (size < 8.5) return;
+  const x = n.ax * z + view.tx, y = n.ay * z + view.ty, tab = tabWidth(n) * z;
+  if (x > W || y > H || x + tab < 0 || y + tabH < 0) return;
+  const hideable = n !== root && size >= 11;
+  const room = tab - tabH * 0.8 - (hideable ? size * 1.6 : 0);
+  let t = n === root ? n.name : n.name + '/';
+  ctx.font = `600 ${size}px ${SANS}`;
+  let tw = ctx.measureText(t).width;
+  if (tw > room) {
+    const keep = Math.floor((room / tw) * t.length) - 1;
+    if (keep < 3) return;
+    t = t.slice(0, keep) + '…'; tw = ctx.measureText(t).width;
+  }
+  const left = x + Math.min(12, tabH * 0.35), mid = y + tabH / 2 + 1;
+  ctx.globalAlpha = alpha; ctx.fillStyle = `hsl(${n.hue} 60% 90%)`; ctx.fillText(t, left, mid);
+  if (hideable) {
+    ctx.fillStyle = `hsl(${n.hue} 30% 70%)`; ctx.fillText('–', left + tw + size * 0.8, mid);
+    tagHits.push({ x: left + tw + size * 0.4, y, w: size * 1.4, h: tabH, n });
+  }
+  ctx.globalAlpha = 1;
+}
+// How far a folder has opened in the overview, 0 to 1: its folders and files show once it is big enough to hold them.
+function openness(d) {
+  if (!OVERVIEW || d === root) return 1;
+  return clamp((Math.sqrt(d.w * d.h) * view.z / 320 - 0.8) / 0.35, 0, 1); // the haze and the real thing sit in the same place, so it can be slow
+}
+// what is inside a folder that has not opened yet: the shapes and names of its folders and files, faintly
+function drawHaze(d, alpha) {
+  const prev = ctx.globalAlpha;
+  for (const c of d.children) {
+    if (!c.vis || c.a < 0.01 || Math.max(c.w, c.h) * view.z < 3 || c.ax > vis.x1 || c.ay > vis.y1 || c.ax + c.w < vis.x0 || c.ay + c.h < vis.y0) continue;
+    ctx.globalAlpha = curA * alpha * c.a;
+    if (c.type === 'dir') { ctx.fillStyle = `hsla(${c.hue}, 45%, 75%, 0.09)`; folderPath(c); }
+    else { ctx.fillStyle = 'rgba(8, 11, 17, 0.4)'; rr(c.ax, c.ay, c.w, c.h, Math.min(px(4), c.w * 0.1)); }
+    ctx.fill();
+    labels.push({ n: c, a: curA * alpha * c.a, haze: true });
+  }
+  ctx.globalAlpha = prev;
+}
+function drawHazeName(n, alpha) {
+  const z = view.z, x = n.ax * z + view.tx, y = n.ay * z + view.ty, w = n.w * z, h = n.h * z;
+  if (x > W || y > H || x + w < 0 || y + h < 0 || w < 44 || h < 18) return;
+  const size = clamp(w / 14, 10, 12.5);
+  ctx.font = `500 ${size}px ${SANS}`;
+  let t = n.type === 'dir' ? n.name + '/' : n.name;
+  while (t.length > 4 && ctx.measureText(t).width > w - 10) t = t.slice(0, -2) + '…';
+  if (ctx.measureText(t).width > w - 10) return;
+  ctx.globalAlpha = alpha * 0.6; ctx.fillStyle = '#e6ebf2'; ctx.fillText(t, x + 6, y + Math.min(h / 2, size)); ctx.globalAlpha = 1;
+}
+// what a closed folder says about itself, at its foot
+function drawCard(n, alpha) {
+  const z = view.z, x = n.ax * z + view.tx, y = n.ay * z + view.ty, w = n.w * z, h = n.h * z;
+  if (x > W || y > H || x + w < 0 || y + h < 0 || w < 60 || h < 40) return;
+  const size = clamp(w / 16, 11, 14), left = x + Math.max(8, w * 0.07), room = x + w - left - 6;
+  const starts = startFiles(n, (fi) => importsOut[fi].length && !importsIn[fi].length).slice(0, 1);
+  const tabbed = n.header * z * 0.66 >= 8.5; // is the name already in the tab?
+  let at = y + h - 8 - size * 1.4 * (starts.length + (tabbed ? 0 : 1));
+  const line = (text, color) => {
+    ctx.font = `500 ${size}px ${SANS}`;
+    let t = text;
+    while (t.length > 4 && ctx.measureText(t).width > room) t = t.slice(0, -2) + '…';
+    if (at - size * 0.6 < y || ctx.measureText(t).width > room) return;
+    ctx.fillStyle = 'rgba(8, 11, 17, 0.75)'; rr(left - 4, at - size * 0.7, ctx.measureText(t).width + 8, size * 1.4, 4); ctx.fill();
+    ctx.fillStyle = color; ctx.fillText(t, left, at); at += size * 1.4;
+  };
+  ctx.globalAlpha = alpha;
+  if (!tabbed) line(n.name + '/', `hsl(${n.hue} 60% 90%)`);
+  const files = fileCount(n);
+  line(`${files} file${files === 1 ? '' : 's'}`, `hsl(${n.hue} 25% 72%)`);
+  for (const s of starts) line(`starts at ${s.name}`, '#ffd166');
+  ctx.globalAlpha = 1;
+}
+// a file too far to read is a card with its name
+function drawTile(n, alpha) {
+  const z = view.z, x = n.ax * z + view.tx, y = n.ay * z + view.ty, w = n.w * z, h = n.h * z;
+  if (x > W || y > H || x + w < 0 || y + h < 0 || w < 36 || h < 16) return;
+  const size = clamp(w / 13, 9, 14);
+  ctx.font = `500 ${size}px ${SANS}`;
+  let t = n.name;
+  while (t.length > 3 && ctx.measureText(t).width > w - 16) t = t.slice(0, -2) + '…';
+  if (ctx.measureText(t).width > w - 16) return;
+  const write = (text, color, at) => {
+    ctx.fillStyle = 'rgba(8, 11, 17, 0.8)'; rr(x + 4, at - size * 0.75, ctx.measureText(text).width + 8, size * 1.45, 4); ctx.fill();
+    ctx.fillStyle = color; ctx.fillText(text, x + 8, at);
+  };
+  ctx.globalAlpha = alpha; write(t, '#e6ebf2', y + Math.min(h / 2, size * 1.3));
+  if (h > size * 4) { ctx.font = `400 ${size - 1}px ${SANS}`; write(`${n.f.n} lines`, '#8190a3', y + size * 2.9); }
+  ctx.globalAlpha = 1;
+}
+// the strongest links between the children of the folder being read, each as one line
+function drawLinks(d) {
+  const pairs = new Map();
+  for (const e of d.edges.values()) {
+    const back = pairs.get(e.b.name + '\0' + e.a.name);
+    if (back) { back.both = true; if (e.n > back.n) { [back.a, back.b] = [e.a, e.b]; } back.n += e.n; } else pairs.set(e.a.name + '\0' + e.b.name, { ...e });
+  }
+  for (const { a, b, n } of [...pairs.values()].sort((x, y) => y.n - x.n).slice(0, 6)) {
+    const ra = nodeRect(a), rb = nodeRect(b);
+    const [x1, y1] = rectEdge(ra, rb.x + rb.w / 2, rb.y + rb.h / 2), [x2, y2] = rectEdge(rb, ra.x + ra.w / 2, ra.y + ra.h / 2);
+    const width = 1.5 + Math.min(7, Math.log2(1 + n));
+    ctx.globalAlpha = 0.75 * curA;
+    curve(x1, y1, x2, y2, '#c9d4e6', px(width), px(8 + width), 0.1);
+    pill(String(n), (x1 + x2) / 2 - px(8), (y1 + y2) / 2 - px(width + 10), px(12), '#e6ebf2');
+    ctx.globalAlpha = curA;
+  }
+}
 function drawDir(d, sw) {
   const z = view.z;
-  ctx.fillStyle = d === root ? 'transparent' : `rgba(120,140,180,${0.035 + (d.depth % 2) * 0.02})`;
-  ctx.strokeStyle = '#4a5568'; ctx.lineWidth = px(1.2);
-  if (d !== root) { rr(d.ax, d.ay, d.w, d.h, 24); ctx.fill(); ctx.stroke(); }
+  if (OVERVIEW) { // a folder in its area's colour
+    // a faint tint that stacks up as folders nest
+    ctx.fillStyle = `hsla(${d.hue} 45% 62% / ${d === root ? 0.05 : 0.065})`;
+    folderPath(d); ctx.fill();
+    ctx.strokeStyle = `hsla(${d.hue} 45% 70% / 0.22)`; ctx.lineWidth = px(1); ctx.stroke();
+  } else {
+    ctx.fillStyle = d === root ? 'transparent' : `rgba(120,140,180,${0.035 + (d.depth % 2) * 0.02})`;
+    ctx.strokeStyle = '#4a5568'; ctx.lineWidth = px(1.2);
+    if (d !== root) { rr(d.ax, d.ay, d.w, d.h, 24); ctx.fill(); ctx.stroke(); }
+  }
   drawLabel(d);
-  if (sw < 110) return; // too small to show contents: just the box and its name
+  if (sw < OPEN_AT) return; // too small to show contents: just the box and its name
+  const open = openness(d);
+  if (open < 1) { drawHaze(d, 1 - open); if (open < 0.5) labels.push({ n: d, a: curA * clamp(1 - 3 * open, 0, 1), card: true }); }
+  if (!open) return;
+  const prev = curA; curA = prev * open; ctx.globalAlpha = curA;
   for (const c of d.children) drawNode(c);
-  if (d === focusDir && !hoverLines()) drawRest(d);
+  curA = prev; ctx.globalAlpha = curA;
+  if (!OVERVIEW && d === focusDir && !hoverLines()) drawRest(d);
 }
 function rectsTouch(a, b, v) {
   const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x + a.w, b.x + b.w), y0 = Math.min(a.y, b.y), y1 = Math.max(a.y + a.h, b.y + b.h);
@@ -565,21 +802,35 @@ function rectsTouch(a, b, v) {
 
 function drawFile(n, sw, sh) {
   const z = view.z, f = n.f;
-  ctx.fillStyle = '#141a24'; ctx.strokeStyle = sel && sel.kind === 'file' && sel.n === n ? '#7aa2f7' : '#566075';
-  ctx.lineWidth = px(sel && sel.kind === 'file' && sel.n === n ? 2.5 : 1);
-  rr(n.ax, n.ay, n.w, n.h, 14); ctx.fill(); ctx.stroke();
-  drawLabel(n);
-  if (sw < 50) { // card mode: show the file's size as a faint bar texture
-    return;
+  const picked = sel && sel.kind === 'file' && sel.n === n;
+  ctx.fillStyle = OVERVIEW ? `hsl(${n.parent.hue} 20% 9%)` : '#141a24';
+  ctx.strokeStyle = picked ? '#7aa2f7' : '#566075';
+  ctx.lineWidth = px(picked ? 2.5 : 1);
+  rr(n.ax, n.ay, n.w, n.h, OVERVIEW ? Math.min(px(5), 14 * n.s) : 14); ctx.fill();
+  if (!OVERVIEW || picked) ctx.stroke();
+  const lh = LH * n.s * z;
+  // overview: as a file grows on screen, the shape of its code appears faintly, then sharpens into text (drawCode),
+  // and its outlines come last; nothing switches on at once
+  const near = OVERVIEW ? clamp((sw - 60) / 220, 0, 1) : 1, outlines = OVERVIEW ? clamp((lh - 3.5) / 3.5, 0, 1) : 1;
+  if (OVERVIEW) {
+    ctx.strokeStyle = picked ? '#7aa2f7' : `hsl(${n.parent.hue} 25% 45%)`; ctx.stroke();
+    const far = 1 - clamp((lh - 2) / 1.8, 0, 1); // the big name is gone before the function names arrive
+    if (far) labels.push({ n, a: curA * far, tile: true });
+    if (far === 1) { // too far for tags and outlines: only the code, hazy
+      if (near && lh >= 0.12) { const prev = curA; curA = prev * near; drawBody(n, f, lh); curA = prev; ctx.globalAlpha = curA; }
+      return;
+    }
   }
-  const lh = LH * z;
-  const x0 = n.ax + PAD + GUT, y0 = n.ay + n.bodyTop;
+  drawLabel(n);
+  if (sw < (OVERVIEW ? 14 : 50)) return; // too small for anything inside
   // symbol outlines
-  for (const s of fileSyms[n.fi]) {
+  const full = curA;
+  curA = full * outlines; ctx.globalAlpha = curA;
+  for (const s of outlines ? fileSyms[n.fi] : []) {
     if (s.k === 'module') continue;
-    const r = symRect(s);
-    if (r.x > vis.x1 || r.y > vis.y1 || r.x + r.w < vis.x0 || r.y + r.h < vis.y0) continue;
-    if (r.h * z < 3) continue;
+    const parts = symRects(s), r = parts[0], all = bounds(parts);
+    if (all.x > vis.x1 || all.y > vis.y1 || all.x + all.w < vis.x0 || all.y + all.h < vis.y0) continue;
+    if (all.h * z < 3 || (OVERVIEW && sw < 160)) continue; // on a small file the outlines are only noise
     const col = KIND_COLOR[s.k] || '#999';
     const isSel = sel && sel.kind === 'sym' && sel.i === s.i;
     const rel = sel && sel.kind === 'sym' && (S[sel.i].callees.has(s.i) || S[sel.i].callers.has(s.i));
@@ -587,25 +838,41 @@ function drawFile(n, sw, sh) {
     ctx.fillStyle = col + (isSel ? '33' : rel ? '2a' : isHover ? '22' : '12');
     ctx.strokeStyle = col + (isSel || rel ? 'ff' : isHover ? 'cc' : '66');
     ctx.lineWidth = px(isSel ? 3 : rel ? 2.5 : 1.2);
-    rr(r.x, r.y, r.w, r.h, 8); ctx.fill(); ctx.stroke();
+    for (const q of parts) { rr(q.x, q.y, q.w, q.h, 8 * n.s); ctx.fill(); ctx.stroke(); }
     // name tag (drawn later in screen space). A container whose first child starts right below it yields to the child's tag.
-    const closeChild = symIsContainer(s) && fileSyms[s.f].some((c) => c.p === s.i && (c.s - s.s) * LH * z < 24);
+    const closeChild = symIsContainer(s) && fileSyms[s.f].some((c) => c.p === s.i && (c.s - s.s) * lh < 24);
     if (!closeChild) symTags.push({ s, r, col, isSel, a: curA });
   }
   // code
-  if (lh < 1.3) return;
-  const first = Math.max(0, Math.floor((vis.y0 - y0) / LH)), last = Math.min(f.n - 1, Math.ceil((vis.y1 - y0) / LH));
-  if (last < first) return;
+  curA = full; ctx.globalAlpha = curA;
+  if (lh < (OVERVIEW ? 0.12 : 1.3)) return;
+  curA = full * near; drawBody(n, f, lh); curA = full; ctx.globalAlpha = curA;
+}
+function drawBody(n, f, lh) {
+  const y0 = n.ay + n.bodyTop;
+  for (let c = 0; c < n.pc; c++) {
+    const x = n.ax + n.left + (c * n.colW + GUT) * n.s, top = c * n.ph;
+    if (x > vis.x1 || x + n.cols * CW * n.s < vis.x0) continue;
+    const first = top + Math.max(0, Math.floor((vis.y0 - y0) / (LH * n.s)));
+    const last = Math.min(f.n - 1, top + n.ph - 1, top + Math.ceil((vis.y1 - y0) / (LH * n.s)));
+    if (last < first) continue;
+    ctx.save(); ctx.translate(x, y0 - top * LH * n.s); ctx.scale(n.s, n.s);
+    drawCode(f, first, last, lh, n.cols);
+    ctx.restore();
+  }
+}
+// lines first..last of a file, at natural size with line 0 at the origin; `clip` characters wide
+function drawCode(f, first, last, lh, clip) {
   if (lh < 4.5) { // "texture" level: thin bars suggesting code shape
     ctx.globalAlpha = (1 - clamp((lh - 3) / 1.5, 0, 1) * 0.8) * curA;
     ctx.fillStyle = 'rgba(160,175,200,0.35)';
     ctx.beginPath();
-    const step = Math.max(1, Math.floor(1.5 / lh));
+    const step = Math.max(1, Math.floor((OVERVIEW ? 2.2 : 1.5) / lh));
     for (let i = first; i <= last; i += step) {
-      const line = f.lines[i], len = Math.min(CLIP, line.length);
+      const line = f.lines[i], len = Math.min(clip, line.length);
       if (!len) continue;
-      const lead = line.length - line.trimStart().length;
-      ctx.rect(x0 + lead * CW, y0 + i * LH + LH * 0.2, Math.max(1, (len - lead) * CW), LH * 0.55);
+      const lead = Math.min(clip, line.length - line.trimStart().length);
+      ctx.rect(lead * CW, i * LH + LH * 0.2, Math.max(1, (len - lead) * CW), LH * (OVERVIEW ? Math.max(0.55, 0.7 / lh) : 0.55));
     }
     ctx.fill(); ctx.globalAlpha = curA;
   }
@@ -615,19 +882,19 @@ function drawFile(n, sw, sh) {
     ctx.font = `${FS}px ${MONO}`; ctx.textBaseline = 'alphabetic'; ctx.textAlign = 'left';
     for (let i = first; i <= last; i++) {
       const line = f.lines[i]; if (!line) continue;
-      const by = y0 + (i + 1) * LH - 6, t = toks[i];
+      const by = (i + 1) * LH - 6, t = toks[i], end = Math.min(line.length, clip);
       let p = 0;
-      for (let k = 0; k < t.length; k += 3) {
-        if (t[k] > p) { ctx.fillStyle = COL[0]; ctx.fillText(line.slice(p, t[k]), x0 + p * CW, by); }
-        ctx.fillStyle = COL[t[k + 2]]; ctx.fillText(line.slice(t[k], t[k + 1]), x0 + t[k] * CW, by); p = t[k + 1];
+      for (let k = 0; k < t.length && t[k] < clip; k += 3) {
+        if (t[k] > p) { ctx.fillStyle = COL[0]; ctx.fillText(line.slice(p, t[k]), p * CW, by); }
+        const to = Math.min(t[k + 1], clip);
+        ctx.fillStyle = COL[t[k + 2]]; ctx.fillText(line.slice(t[k], to), t[k] * CW, by); p = to;
       }
-      const end = Math.min(line.length, CLIP);
-      if (p < end) { ctx.fillStyle = COL[0]; ctx.fillText(line.slice(p, end), x0 + p * CW, by); }
-      if (line.length > CLIP) { ctx.fillStyle = COL[4]; ctx.fillText('…', x0 + CLIP * CW, by); }
+      if (p < end) { ctx.fillStyle = COL[0]; ctx.fillText(line.slice(p, end), p * CW, by); }
+      if (line.length > clip) { ctx.fillStyle = COL[4]; ctx.fillText('…', clip * CW, by); }
     }
     if (lh >= 6) {
       ctx.fillStyle = '#8190a3'; ctx.textAlign = 'right';
-      for (let i = first; i <= last; i++) ctx.fillText(String(i + 1), x0 - CW * 1.5, y0 + (i + 1) * LH - 6);
+      for (let i = first; i <= last; i++) ctx.fillText(String(i + 1), -CW * 1.5, (i + 1) * LH - 6);
       ctx.textAlign = 'left';
     }
     ctx.globalAlpha = curA;
@@ -636,7 +903,7 @@ function drawFile(n, sw, sh) {
 
 // ---- spotlight on the selected symbol: dim the rest, point from the exact call line to the called function's signature
 const siteLines = (a, b) => edgeSites.get(a + '>' + b) || [];
-const lineBand = (fn, line) => ({ x: fn.ax + 4, y: fn.ay + fn.bodyTop + line * LH, w: fn.w - 8, h: LH });
+const lineBand = (fn, line) => spanRects(fn, line, line, 4)[0];
 const MAX_REL = 40;
 
 function drawSymSelection() {
@@ -651,17 +918,33 @@ function drawSymSelection() {
     rl.sites = siteLines(rl.caller.i, rl.callee.i).slice(); if (!rl.sites.length) rl.sites = [rl.caller.s];
   }
   rels.sort((a, b) => mid(a.ro) - mid(b.ro));
+  // past a handful, links to the same closed folder or unreadable file become one line with a count
+  const bundles = new Map();
+  if (rels.length > FEW_CALLERS) {
+    const selected = fileNodes[s.f];
+    rels = rels.filter((rl) => {
+      const file = fileNodes[rl.other.f];
+      if (file === selected) return true;
+      const node = file.anc.concat(file).find((n) => !selected.anc.includes(n) && (n === file || openness(n) < 0.5));
+      if (node === file && LH * file.s * z >= READABLE) return true;
+      const key = rl.dir + node.path, b = bundles.get(key);
+      if (b) b.n++; else bundles.set(key, { node, dir: rl.dir, col: rl.col, n: 1 });
+      return false;
+    });
+  }
   const hidden = Math.max(0, rels.length - MAX_REL); rels = rels.slice(0, MAX_REL);
-  const many = rels.length > 10;
+  const many = rels.length > 10, named = rels.length <= FEW_CALLERS && !bundles.size;
 
   // 1. spotlight: dim everything except the selected symbol, its related symbols and the lines where calls happen
-  const holes = [[r.x, r.y, r.w, r.h]];
+  const own = symRects(s), box = (q) => [q.x, q.y, q.w, q.h];
+  const holes = own.map(box);
   for (const rl of rels) {
-    if (rl.other.k === 'module' || rl.dir === 'in') { // callers: light the call lines (and the whole function unless it is top-level code)
-      if (rl.other.k !== 'module') holes.push([rl.ro.x, rl.ro.y, rl.ro.w, rl.ro.h]);
-      else for (const ln of rl.sites) { const b = lineBand(fileNodes[rl.caller.f], ln); holes.push([b.x, b.y, b.w, b.h]); }
-    } else holes.push([rl.ro.x, rl.ro.y, rl.ro.w, rl.ro.h]);
+    if (rl.other.k === 'module' && rl.dir === 'in') for (const ln of rl.sites) holes.push(box(lineBand(fileNodes[rl.caller.f], ln))); // top-level code: just the call lines
+    else holes.push(...symRects(rl.other).map(box));
   }
+  for (const b of bundles.values()) holes.push(box(nodeRect(b.node)));
+  const start = trail && trail.origin !== s.i && S[trail.origin];
+  if (start) holes.push(...symRects(start).map(box));
   const inside = (a, b) => a[0] >= b[0] - 1 && a[1] >= b[1] - 1 && a[0] + a[2] <= b[0] + b[2] + 1 && a[1] + a[3] <= b[1] + b[3] + 1;
   const hs = holes.filter((h, i) => !holes.some((o, k) => k !== i && inside(h, o) && (!inside(o, h) || k < i)));
   const pad = 4 / z;
@@ -675,7 +958,7 @@ function drawSymSelection() {
   for (const rl of rels) {
     if (rl.other.k !== 'module') {
       ctx.fillStyle = rl.col + '14'; ctx.strokeStyle = rl.col; ctx.lineWidth = px(2.5);
-      rr(rl.ro.x, rl.ro.y, rl.ro.w, rl.ro.h, 8); ctx.fill(); ctx.stroke();
+      for (const q of symRects(rl.other)) { rr(q.x, q.y, q.w, q.h, 8); ctx.fill(); ctx.stroke(); }
     }
     for (const ln of rl.sites) {
       const b = lineBand(fileNodes[rl.caller.f], ln);
@@ -685,9 +968,11 @@ function drawSymSelection() {
   }
   // 3. the selected symbol: glow + pulse
   ctx.save();
-  ctx.fillStyle = col + '1f'; rr(r.x, r.y, r.w, r.h, 8); ctx.fill();
-  ctx.shadowColor = col; ctx.shadowBlur = 26 * dpr; ctx.strokeStyle = col; ctx.lineWidth = px(3.5);
-  rr(r.x, r.y, r.w, r.h, 8); ctx.stroke(); ctx.stroke();
+  ctx.shadowColor = col; ctx.strokeStyle = col; ctx.lineWidth = px(3.5);
+  for (const q of own) {
+    ctx.shadowBlur = 0; ctx.fillStyle = col + '1f'; rr(q.x, q.y, q.w, q.h, 8); ctx.fill();
+    ctx.shadowBlur = 26 * dpr; ctx.stroke(); ctx.stroke();
+  }
   ctx.restore();
   const age = performance.now() - selT0;
   if (age < 900 && !reduceMotion.matches) {
@@ -701,17 +986,17 @@ function drawSymSelection() {
   const callPts = []; // for off-screen chips
   for (const rl of rels) {
     const fnC = fileNodes[rl.caller.f], tgt = rl.callee, tr = symRect(tgt), fnT = fileNodes[tgt.f];
-    const ey = tr.y + Math.min(LH / 2, tr.h / 2), cC = fnC.ax + fnC.w / 2, cT = fnT.ax + fnT.w / 2;
-    const bracket = fnC === fnT || Math.abs(cT - cC) < 0.6 * Math.max(fnC.w, fnT.w);
+    const from = spanRects(fnC, rl.sites[0], rl.sites[0], 0)[0], into = spanRects(fnT, tgt.s, tgt.s, 0)[0];
+    const ey = tr.y + Math.min((LH * fnT.s) / 2, tr.h / 2), cC = from.x + from.w / 2, cT = into.x + into.w / 2;
+    const bracket = Math.abs(cT - cC) < 0.6 * Math.max(from.w, into.w);
     const dirX = bracket ? 1 : cT > cC ? 1 : -1;
-    const sx = dirX > 0 ? fnC.ax + fnC.w : fnC.ax;
     const ex = bracket ? tr.x + tr.w : dirX > 0 ? tr.x : tr.x + tr.w;
     const sites = rl.sites.slice(0, many ? 1 : 3);
     for (const ln of sites) {
-      const sy = fnC.ay + fnC.bodyTop + ln * LH + LH / 2;
+      const at = spanRects(fnC, ln, ln, 0)[0], sx = dirX > 0 ? at.x + at.w : at.x, sy = lineXY(fnC, ln).y + (LH * fnC.s) / 2;
       const d = bracket ? 54 / z + 0.1 * Math.abs(ey - sy) : Math.max(70 / z, 0.42 * Math.abs(ex - sx));
       const p1x = sx + dirX * d, p2x = bracket ? ex + d : ex - dirX * d;
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = alpha * (peek && rl.other.i !== peek.sym ? 0.25 : 1);
       ctx.lineCap = 'round';
       ctx.strokeStyle = '#06080dcc'; ctx.lineWidth = px(5.5); // dark casing so the line stays legible over code
       ctx.beginPath(); ctx.moveTo(sx, sy); ctx.bezierCurveTo(p1x, sy, p2x, ey, ex, ey); ctx.stroke();
@@ -723,15 +1008,28 @@ function drawSymSelection() {
       ctx.strokeStyle = '#06080d'; ctx.lineWidth = px(1.5); ctx.stroke();
       ctx.globalAlpha = 1;
     }
-    callPts.push({ rl, x: rl.dir === 'out' ? tr.x + tr.w / 2 : sx, y: rl.dir === 'out' ? ey : fnC.ay + fnC.bodyTop + rl.sites[0] * LH });
+    callPts.push({ rl, x: rl.dir === 'out' ? tr.x + tr.w / 2 : dirX > 0 ? from.x + from.w : from.x, y: rl.dir === 'out' ? ey : lineXY(fnC, rl.sites[0]).y });
     // name tag on the far end so you can read where each arrow goes
     const label = rl.other.k === 'module' ? fileLabel(rl.other) + ' (top level)' : rl.other.n;
+    if (!named && hover?.sym !== rl.other && peek?.sym !== rl.other.i) continue;
     if (rl.dir === 'out') pill(label, tr.x + px(6), tr.y - px(8), px(12), rl.col);
     else if (rl.other.k === 'module') { const b = lineBand(fnC, rl.sites[0]); pill(label, b.x + px(10), b.y - px(6), px(12), rl.col); }
     else pill(label, rl.ro.x + px(6), rl.ro.y - px(8), px(12), rl.col);
   }
   ctx.lineCap = 'butt';
+  for (const b of bundles.values()) {
+    const rb = nodeRect(b.node), [x1, y1] = rectEdge(r, rb.x + rb.w / 2, rb.y + rb.h / 2), [x2, y2] = rectEdge(rb, r.x + r.w / 2, r.y + r.h / 2);
+    const width = 1.5 + Math.min(6, Math.log2(b.n) * 1.4);
+    if (b.dir === 'out') curve(x1, y1, x2, y2, b.col, px(width), px(9 + width), 0.1); else curve(x2, y2, x1, y1, b.col, px(width), px(9 + width), 0.1);
+    ctx.strokeStyle = b.col; ctx.lineWidth = px(1.5); rr(rb.x, rb.y, rb.w, rb.h, px(5)); ctx.stroke();
+    pill(String(b.n), x2 - px(8), y2 - px(10), px(12), b.col);
+  }
 
+  if (start) { // where you started, still marked
+    const q = symRect(start);
+    ctx.save(); ctx.strokeStyle = '#e6ebf2'; ctx.lineWidth = px(2); ctx.setLineDash([px(10), px(7)]); rr(q.x - px(6), q.y - px(6), q.w + px(12), q.h + px(12), 12); ctx.stroke(); ctx.restore();
+    pill('start: ' + start.n, q.x + px(6), q.y - px(14), px(12), '#e6ebf2');
+  }
   // 5. screen-space extras: title chip above the selection, and edge chips for related code that is off-screen
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.font = `700 13px ${MONO}`; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
@@ -741,13 +1039,14 @@ function drawSymSelection() {
     ctx.fillStyle = col; rr(tx0, ty0, tw + 24, 26, 7); ctx.fill();
     ctx.fillStyle = '#06080d'; ctx.fillText('▶', tx0 + 7, ty0 + 13.5); ctx.fillText(title, tx0 + 20, ty0 + 13.5);
   }
-  const L = leftInset() + 14, T = 14, R = W - (panelOpen ? PANEL_W : 0) - 14, B = H - 40, cx = (L + R) / 2, cy = (T + B) / 2;
-  const placed = []; let shown = 0;
+  const L = leftInset() + 14, T = 14, R = W - rightInset() - 14, B = H - 40, cx = (L + R) / 2, cy = (T + B) / 2;
+  const placed = []; let shown = 0, more = 0;
   ctx.font = `600 12px ${SANS}`;
   for (const { rl, x, y } of callPts) {
     const px_ = x * z + view.tx, py_ = y * z + view.ty;
     if (px_ >= L && px_ <= R && py_ >= T && py_ <= B) continue;
-    if (shown++ >= 10) break;
+    if (shown >= OFF_CHIPS) { more++; continue; }
+    shown++;
     const dx = px_ - cx, dy = py_ - cy, k = Math.min((R - L) / 2 / Math.abs(dx || 1e-9), (B - T) / 2 / Math.abs(dy || 1e-9));
     const arrow = Math.abs(dx) / (R - L) > Math.abs(dy) / (B - T) ? (dx > 0 ? '→' : '←') : (dy > 0 ? '↓' : '↑');
     const name = rl.other.k === 'module' ? fileLabel(rl.other) + ' (top level)' : rl.other.n;
@@ -759,12 +1058,35 @@ function drawSymSelection() {
     ctx.fillStyle = '#0b0e14f2'; ctx.strokeStyle = rl.col; ctx.lineWidth = 1.5; rr(ex + 0.5, ey + 0.5, w, 24, 12); ctx.fill(); ctx.stroke();
     ctx.fillStyle = rl.col; ctx.fillText(text, ex + 9, ey + 12.5);
   }
-  if (hidden) {
-    ctx.font = `600 12px ${SANS}`; const t = `+${hidden} more related symbols — see the panel`, w = ctx.measureText(t).width + 18;
-    ctx.fillStyle = '#0b0e14f2'; ctx.strokeStyle = '#7d889c'; ctx.lineWidth = 1; rr(L + 0.5, B - 22.5, w, 24, 12); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#d0d7e0'; ctx.fillText(t, L + 9, B - 10);
-  }
+  if (more) { ctx.fillStyle = '#aab6c9'; ctx.fillText(`+${more} more off screen, listed in the panel`, L, B - 8); }
   ctx.setTransform(dpr * z, 0, 0, dpr * z, dpr * view.tx, dpr * view.ty);
+}
+
+// A small card with the other end of the link the pointer is on in the panel: the calling lines, or the callee's start.
+function drawPeek() {
+  const s = S[sel.i], p = S[peek.sym], f = G.files[p.f], call = peek.rel === 'in';
+  const at = call ? (siteLines(p.i, s.i)[0] ?? p.s) : p.s, from = Math.max(0, at - (call ? 3 : 0)), rows = [];
+  for (let l = from; l < f.lines.length && rows.length < 7; l++) rows.push(l);
+  const col = call ? C_IN : C_OUT, x = leftInset() + 16, w = Math.min(640, availW() - 32);
+  if (w < 200) return;
+  const lh = 17, h = 30 + rows.length * lh + 8, y = H - 28 - 14 - h;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.fillStyle = '#0b0e14f5'; ctx.strokeStyle = col; ctx.lineWidth = 1.5; rr(x, y, w, h, 8); ctx.fill(); ctx.stroke();
+  ctx.save(); ctx.beginPath(); ctx.rect(x + 1, y + 1, w - 2, h - 2); ctx.clip();
+  ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  const head = (call ? 'called by ' : 'calls ') + (p.k === 'module' ? '(top level)' : p.n);
+  ctx.font = `700 12px ${MONO}`; ctx.fillStyle = col; ctx.fillText(head, x + 12, y + 15);
+  const hw = ctx.measureText(head).width;
+  ctx.font = `400 11.5px ${SANS}`; ctx.fillStyle = '#8190a3'; ctx.fillText(`${f.p}:${at + 1}`, x + 24 + hw, y + 15);
+  ctx.font = `12px ${MONO}`;
+  rows.forEach((l, i) => {
+    const ry = y + 30 + i * lh;
+    if (l === at && call) { ctx.fillStyle = col + '33'; ctx.fillRect(x + 1, ry, w - 2, lh); }
+    ctx.fillStyle = '#566275'; ctx.fillText(String(l + 1).padStart(4), x + 8, ry + lh / 2);
+    ctx.fillStyle = '#c9d4e6'; ctx.fillText(f.lines[l].replace(/\t/g, '  ').slice(0, 140), x + 52, ry + lh / 2);
+  });
+  ctx.restore();
+  ctx.setTransform(dpr * view.z, 0, 0, dpr * view.z, dpr * view.tx, dpr * view.ty);
 }
 
 // Call / import connections for the current selection, drawn above everything.
@@ -774,6 +1096,7 @@ function drawSelection() {
   if (sel.kind === 'ref') drawRefSelection();
   else if (sel.kind === 'sym') {
     drawSymSelection();
+    if (peek) drawPeek();
   } else if (sel.kind === 'file') {
     const n = sel.n, r = nodeRect(n);
     for (const [list, col, dir] of [[importsOut[n.fi], C_OUT, 'out'], [importsIn[n.fi], C_IN, 'in']]) {
@@ -801,12 +1124,14 @@ function frame() {
   labels = []; symTags = []; curA = 1;
   focusDir = findFocus();
   drawNode(root);
+  if (OVERVIEW && focusDir === root && !sel && !flowMarks && !hoverLines()) drawLinks(root);
   drawHover();
   drawLabels();
-  if (hoverWord && fileNodes[hoverWord.fi].vis && LH * z >= 6) { // underline the name that a click would inspect
-    const n = fileNodes[hoverWord.fi];
+  const hw = hoverWord && fileNodes[hoverWord.fi];
+  if (hw && hw.vis && LH * hw.s * z >= 6) { // underline the name that a click would inspect
+    const at = lineXY(hw, hoverWord.line);
     ctx.fillStyle = '#e6ebf2';
-    ctx.fillRect(n.ax + PAD + GUT + hoverWord.col * CW, n.ay + n.bodyTop + (hoverWord.line + 1) * LH - 3, hoverWord.len * CW, px(1.5));
+    ctx.fillRect(at.x + hoverWord.col * CW * hw.s, at.y + (LH - 3) * hw.s, hoverWord.len * CW * hw.s, px(1.5));
   }
   drawSelection();
   if (flowMarks) drawFlow();
@@ -816,19 +1141,26 @@ function loop() { if (tween) stepTween(); if (anim) stepAnim(); if (sel && sel.k
 
 // ---------------------------------------------------------------- camera
 function resize() {
+  const oldW = W, oldH = H, fitted = root?.shown && sameView(view, homeView());
   dpr = window.devicePixelRatio || 1; W = innerWidth; H = innerHeight;
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); dirty = true;
+  if (fitted) Object.assign(view, homeView());
+  else if (oldW) { view.tx += (W - oldW) / 2; view.ty += (H - oldH) / 2; }
 }
+const sameView = (a, b) => Math.abs(a.z - b.z) < b.z * 0.01 && Math.abs(a.tx - b.tx) < 3 && Math.abs(a.ty - b.ty) < 3;
 addEventListener('resize', resize);
 let explorerOpen = true;
 let view_ = localStorage.getItem('codemap.view') || 'files';
-// rail plus side panel; the narrow layout has a narrower panel (see style.css)
-const leftInset = () => 48 + (explorerOpen ? exPanelWidth() : 0);
-// the chat needs more room for code; same numbers as style.css
-const exPanelWidth = () => (innerWidth <= 800 ? 240 : view_ === 'chat' ? Math.min(440, Math.round(innerWidth * 0.42)) : 280);
-const availW = () => W - leftInset() - (panelOpen ? PANEL_W : 0);
+// rail plus one side panel: the details take the explorer's or search's place, and sit on the right only beside the
+// chat. A narrow window shows them as a sheet at the bottom (see style.css).
+const narrow = () => innerWidth <= 800;
+const panelRight = () => view_ === 'chat' && explorerOpen;
+const PANEL_W = 340;
+const exPanelWidth = () => (narrow() ? 240 : view_ === 'chat' ? Math.min(440, Math.round(innerWidth * 0.42)) : 280);
+const leftInset = () => 48 + (panelOpen && !panelRight() && !narrow() ? PANEL_W : explorerOpen ? exPanelWidth() : 0);
+const rightInset = () => (panelOpen && panelRight() && !narrow() ? PANEL_W : 0);
+const availW = () => W - leftInset() - rightInset();
 const cxView = () => leftInset() + availW() / 2;
-
 function fitRect(r, { pad = 1.15, maxZ = 2.4, minZ = 0 } = {}) {
   const aw = availW(), z = clamp(Math.min(aw / (r.w * pad), (H - 70) / (r.h * pad)), minZ, maxZ);
   return { z, tx: cxView() - (r.x + r.w / 2) * z, ty: H / 2 + 20 - (r.y + r.h / 2) * z };
@@ -858,6 +1190,31 @@ const homeView = () => fitRect(nodeRect(root), { pad: 1.12, maxZ: 1 });
 let minZ = 0.001;
 function goHome() { flyTo(homeView()); }
 
+// After the user moves the map, something must stay on screen: if no file or closed folder is in view, bring the
+// nearest one back to the edge of it, by the shortest way. A drag is never fought: it is only checked on release
+// (`released`), and then only when nothing at all is left on screen.
+function keepInView(released = false) {
+  if (!root.vis || anim) return;
+  // the middle of the window: a file or closed folder must fill a good part of it, or reach well into it
+  const aw = availW(), x0 = leftInset() + aw * 0.3, x1 = leftInset() + aw * 0.7, y0 = H * 0.3, y1 = H * 0.7, cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+  let best = null;
+  (function walk(n) {
+    if (!n.vis || best?.dist === 0) return;
+    if (n.type === 'dir' && openness(n) > 0.5) { n.children.forEach(walk); return; }
+    const l = n.ax * view.z + view.tx, t = n.ay * view.z + view.ty, w = n.w * view.z, h = n.h * view.z;
+    const ox = Math.min(l + w, x1) - Math.max(l, x0), oy = Math.min(t + h, y1) - Math.max(t, y0);
+    const seen = released && Math.min(l + w, leftInset() + aw) - Math.max(l, leftInset()) >= Math.min(w, 40) && Math.min(t + h, H) - Math.max(t, 0) >= Math.min(h, 40);
+    const rx = 0.5 * Math.min(w, x1 - x0), ry = 0.5 * Math.min(h, y1 - y0); // how much of it must be in the middle
+    if (seen || (ox >= rx && oy >= ry)) { best = { dist: 0 }; return; }
+    // otherwise: the one that needs the smallest move
+    const dx = clamp(l, x0 + rx - w, x1 - rx) - l, dy = clamp(t, y0 + ry - h, y1 - ry) - t, far = Math.hypot(dx, dy);
+    if (!best || far < best.far) best = { dist: 1, far, dx, dy };
+  })(root);
+  if (!best?.dist) return;
+  if (released) flyTo({ z: view.z, tx: view.tx + best.dx, ty: view.ty + best.dy }, 300);
+  else { view.tx += best.dx; view.ty += best.dy; }
+}
+
 // ---------------------------------------------------------------- picking
 function pick(wx, wy, any = false) {
   const chain = [];
@@ -865,16 +1222,16 @@ function pick(wx, wy, any = false) {
   if ((!any && !root.vis) || !(wx >= n.ax && wx <= n.ax + n.w && wy >= n.ay && wy <= n.ay + n.h)) return { chain, node: null, sym: null };
   chain.push(n);
   for (;;) {
-    const c = n.children && n.children.find((k) => (any || k.vis) && wx >= k.ax && wx <= k.ax + k.w && wy >= k.ay && wy <= k.ay + k.h);
+    const c = n.children && (any || openness(n) > 0.5) && n.children.find((k) => (any || k.vis) && wx >= k.ax && wx <= k.ax + k.w && wy >= k.ay && wy <= k.ay + k.h);
     if (!c) break; chain.push(c); n = c;
   }
   let sym = null;
-  if (n.type === 'file') {
+  if (n.type === 'file' && (!OVERVIEW || LH * n.s * view.z >= READABLE)) {
     let best = Infinity;
     for (const s of fileSyms[n.fi]) {
       if (s.k === 'module') continue;
-      const r = symRect(s);
-      if (wx >= r.x && wx <= r.x + r.w && wy >= r.y && wy <= r.y + r.h && r.h < best) { best = r.h; sym = s; }
+      const size = s.e - s.s;
+      if (size < best && symRects(s).some((r) => within(r, wx, wy))) { best = size; sym = s; }
     }
   }
   return { chain, node: n, sym };
@@ -922,20 +1279,49 @@ async function loadCalls(i) {
   if (sel && sel.kind === 'sym' && sel.i === i) { const keep = panel.scrollTop; renderPanel(true); panel.scrollTop = keep; }
 }
 
-function select(next, { fly = false, push = true } = {}) {
+function select(next, { fly = false, push = true, keepTrail = false } = {}) {
+  if (!keepTrail) trail = null;
+  peek = null;
   if (push && sel) { history.push({ sel, view: { ...view } }); if (history.length > 50) history.shift(); }
   sel = next; renderPanel(); announce(); dirty = true;
   selT0 = performance.now();
   if (sel && sel.kind === 'sym') loadCalls(sel.i);
   if (fly && sel) {
-    if (sel.kind === 'sym') { const s = S[sel.i]; flyTo(fitRect(symRect(s), { pad: 1.5, maxZ: 2.2 })); }
+    if (sel.kind === 'sym') {
+      const s = S[sel.i], alone = fitRect(bounds(symRects(s)), { pad: 1.5, maxZ: 2.2 / fileNodes[s.f].s });
+      // on a trail, keep the start in view when both still fit at a size worth reading
+      const o = trail && trail.origin !== s.i && S[trail.origin], both = o && fitRect(bounds([...symRects(s), ...symRects(o)]), { pad: 1.3, maxZ: 2.2 / fileNodes[s.f].s });
+      flyTo(both && both.z >= alone.z * 0.4 ? both : alone);
+    }
     else flyTo(fitRect(nodeRect(sel.n), { pad: 1.15, maxZ: 2.2 }));
   }
 }
+const trailOrder = (s, rel) => [...(rel === 'in' ? s.callers : s.callees).keys()].filter((j) => j !== s.i && symVis(j)).sort((a, b) => (S[a].f - S[b].f) || (S[a].s - S[b].s));
+function walkTo(j, rel) { // from the selected function to one of its callers or callees
+  const from = sel.i, list = trailOrder(S[from], rel);
+  const mine = trail && trail.list[trail.idx] === from;
+  trail = mine && trail.rel === rel && trail.list.includes(j) ? trail : { origin: from, rel, list, idx: 0 };
+  trail.idx = Math.max(0, trail.list.indexOf(j));
+  select({ kind: 'sym', i: j }, { fly: true, keepTrail: true, push: !mine });
+}
+function stepTrail(by) {
+  trail.idx = (trail.idx + by + trail.list.length) % trail.list.length;
+  select({ kind: 'sym', i: trail.list[trail.idx] }, { fly: true, keepTrail: true, push: false });
+}
+function backToOrigin() {
+  const o = trail.origin; let k = history.length - 1;
+  while (k >= 0 && !(history[k].sel.kind === 'sym' && history[k].sel.i === o)) k--;
+  trail = null; peek = null;
+  if (k < 0) { select({ kind: 'sym', i: o }, { fly: true, push: false }); return; }
+  const h = history[k]; history.length = k;
+  sel = h.sel; selT0 = performance.now(); renderPanel(); announce(); dirty = true; flyTo(h.view);
+}
+const dropTrail = () => { if (trail && !(sel?.kind === 'sym' && trail.list[trail.idx] === sel.i)) trail = null; };
 // `want`: there is something to show. A hidden panel stays hidden until you bring it back.
 function setPanelOpen(want) {
   const v = want && !panelHidden;
   $('#showright').hidden = !(want && panelHidden);
+  panel.classList.toggle('right', panelRight());
   if (panelOpen !== v) { panelOpen = v; panel.hidden = !v; dirty = true; }
 }
 function hidePanel(hide) {
@@ -953,7 +1339,6 @@ function liveLine(i) {
 }
 const kindDot = (k) => `<span class="dot" style="background:${KIND_COLOR[k] || '#999'}"></span>`;
 // ---- panel building blocks ---------------------------------------------------------------------------
-const PANEL_W = 360; // canvas width the panel covers, margins included
 const baseName = (p) => p.slice(p.lastIndexOf('/') + 1);
 // A boxed section of the panel: title bar (with count and colour), then its rows.
 const card = (title, body, { count = '', aside = '', color = '' } = {}) => `<section class="card"${color ? ` style="--c:${color}"` : ''}><h3><span>${title}</span>${count === '' ? '' : `<b>${count}</b>`}${aside ? `<em>${aside}</em>` : ''}</h3>${body}</section>`;
@@ -987,17 +1372,29 @@ function lineHtml(f, i, marks = []) {
 // A clickable code line. `attr` says what clicking does.
 const rowHtml = (attr, n, code, cls = '', tag = '') => `<button class="r${cls}" ${attr}><i>${n}</i><span>${code}${tag ? `<em class="tag">${tag}</em>` : ''}</span></button>`;
 
-// The places that call a symbol, one block per caller.
+// The places that call a symbol. A few show their calling lines; many are grouped by folder, one line each, and the
+// calling line shows when pointed at.
+const FEW_CALLERS = 4;
+const OFF_CHIPS = 6; // most labels at the screen edge for links that end off screen
 function callerGroups(s) {
   const rows = [...s.callers].filter(([j]) => j !== s.i && symVis(j)).sort((a, b) => (S[a[0]].f - S[b[0]].f) || (S[a[0]].s - S[b[0]].s));
-  return rows.map(([j]) => {
+  const word = new RegExp(`(?<![\\w$])${s.n.replace(/\$/g, '\\$')}(?![\\w$])`, 'g');
+  const one = ([j]) => {
     const o = S[j], f = G.files[o.f];
-    const link = `<button class="who" data-sym="${j}">${esc(o.k === 'module' ? 'top level' : o.n)}</button>${edgeHow.has(j + '>' + s.i) ? '<em class="maybe" title="One of several possible targets">possible</em>' : ''}`;
-    return group(link, baseName(f.p), [...new Set(siteLines(j, s.i))].sort((a, b) => a - b).map((l) => {
-      const marks = [...(f.lines[l] ?? '').matchAll(new RegExp(`(?<![\\w$])${s.n.replace(/\$/g, '\\$')}(?![\\w$])`, 'g'))].map((m) => [m.index, s.n.length]);
+    const how = edgeHow.get(j + '>' + s.i) === 'name' ? '<em class="maybe" title="Called by its name, as cloud functions are">by name</em>' : edgeHow.has(j + '>' + s.i) ? '<em class="maybe" title="One of several possible targets">possible</em>' : '';
+    const sites = [...new Set(siteLines(j, s.i))].sort((a, b) => a - b).map((l) => {
+      const marks = [...(f.lines[l] ?? '').matchAll(word)].map((m) => [m.index, s.n.length]);
       return rowHtml(`data-at="${o.f}:${l}:${marks[0]?.[0] ?? 0}"`, l + 1, lineHtml(f, l, marks));
-    }).join(''));
-  }).join('');
+    }).join('');
+    return { j, f, name: o.k === 'module' ? 'top level' : o.n, how, sites };
+  };
+  const all = rows.map(one);
+  if (all.length <= FEW_CALLERS) return all.map((c) => group(`<button class="who" data-sym="${c.j}" data-rel="in">${esc(c.name)}</button>${c.how}`, baseName(c.f.p), c.sites)).join('');
+  const folders = new Map();
+  for (const c of all) { const dir = c.f.p.slice(0, c.f.p.lastIndexOf('/')) || '.'; if (!folders.has(dir)) folders.set(dir, []); folders.get(dir).push(c); }
+  return [...folders].sort((a, b) => b[1].length - a[1].length).map(([dir, list]) =>
+    `<details class="folder"${folders.size === 1 ? ' open' : ''}><summary><span title="${esc(dir)}">${esc(dir)}/</span><b>${list.length}</b></summary>${list.map((c) =>
+      `<div class="caller"><button class="who" data-sym="${c.j}" data-rel="in"><span>${esc(c.name)}</span><em>${esc(baseName(c.f.p))}</em></button>${c.how}<div class="sites">${c.sites}</div></div>`).join('')}</details>`).join('');
 }
 
 // What the code between two lines relies on: imported names, this file's own top-level names, and (for a symbol) its
@@ -1033,7 +1430,7 @@ function usesCard(found) {
   const by = new Map();
   for (const [name, u] of found) { if (!by.has(u.from)) by.set(u.from, []); by.get(u.from).push([name, u]); }
   const rows = [...by].map(([source, list]) => `<div class="src"><span title="${esc(source)}">${esc(/^([.#]|[@~]\/)/.test(source) ? baseName(source) : source)}</span><div>${list.map(([name, u]) =>
-    `<button class="chip" ${u.sym === undefined ? `data-at="${u.at}"` : `data-sym="${u.sym}" style="color:${KIND_COLOR[S[u.sym].k]}"`}>${esc(name)}${u.n > 1 ? `<i>×${u.n}</i>` : ''}</button>`).join('')}</div></div>`).join('');
+    `<button class="chip" ${u.sym === undefined ? `data-at="${u.at}"` : `data-sym="${u.sym}" data-rel="out" style="color:${KIND_COLOR[S[u.sym].k]}"`}>${esc(name)}${u.n > 1 ? `<i>×${u.n}</i>` : ''}</button>`).join('')}</div></div>`).join('');
   return card('Uses', rows || '<div class="empty">nothing from elsewhere</div>', { count: found.size, color: C_OUT });
 }
 // where this function itself can throw, and when
@@ -1055,19 +1452,23 @@ function renderPanel(keepScroll = false) {
   const back = history.length ? '<button data-back title="Back (Alt+←)" aria-label="Back to previous selection">←</button>' : '';
   const close = '<button data-close aria-label="Close details">✕</button>';
   const nav = `<nav>${back}${close}</nav>`;
-  let html = '';
+  // on the left the details take the side panel's place, so they say what they cover
+  let html = panelRight() || !explorerOpen ? '' : `<button class="return" data-close>‹ ${view_ === 'search' ? 'Search' : view_ === 'files' ? 'Explorer' : 'Close'}</button>`;
+  dropTrail();
+  if (trail && sel.kind === 'sym') {
+    const o = S[trail.origin];
+    html += `<div class="trail"><button data-trail="back" title="Back to where you started (Esc)">↩ ${esc(o.n)}</button><span>${trail.rel === 'in' ? 'caller' : 'callee'} ${trail.idx + 1} of ${trail.list.length}</span>${trail.list.length > 1 ? '<button data-trail="prev" aria-label="Previous" title="Previous">‹</button><button data-trail="next" aria-label="Next" title="Next">›</button>' : ''}</div>`;
+  }
   if (sel.kind === 'ref') html += refHtml(nav);
   else if (sel.kind === 'sym') {
     const s = S[sel.i], f = G.files[s.f];
     const pend = G.lazy && !['done', 'error'].includes(liveState.get(sel.i));
-    const size = s.e - s.s + 1;
     const used = [...s.callers.keys()].filter((j) => j !== s.i && symVis(j)).length;
     const asking = '<div class="empty">looking up calls…</div>';
-    html += headHtml(s.k === 'module' ? '(top level)' : s.n, s.x ? `${s.k} · exported` : s.k, nav) + liveLine(sel.i)
-      + card('Declared', rowHtml(`data-at="${s.f}:${s.s}:0"`, s.s + 1, lineHtml(f, s.s), ' def') + (size > 1 ? bodyHtml(f, s.s, s.e, -1) : ''),
-        { aside: `<a href="${editorLink(f.p, s.s + 1)}" title="${esc(f.p)} · open in editor">${esc(baseName(f.p))}</a>` })
+    html += headHtml(s.k === 'module' ? '(top level)' : s.n, s.x ? `${s.k} · exported` : s.k, nav)
+      + `<div class="sub"><a href="${editorLink(f.p, s.s + 1)}" title="Open in editor">${esc(f.p)}:${s.s + 1}</a></div>` + liveLine(sel.i)
       + stopsCard(s)
-      + card('Used in', pend ? asking : callerGroups(s) || '<div class="empty">nothing in this project</div>', { count: pend ? '' : used, color: C_IN })
+      + card('Used in', pend ? asking : callerGroups(s) || '<div class="empty">No callers found. It may still be called by name or by a framework.</div>', { count: pend ? '' : used, color: C_IN })
       + usesCard(usesOf(s.f, s.s, s.e, s.n, s))
       + (s.liveSelf ? `<div class="empty">+ ${s.liveSelf} call${s.liveSelf === 1 ? '' : 's'} to functions defined inside it (or to itself)</div>` : '');
   } else if (sel.kind === 'file') {
@@ -1086,9 +1487,17 @@ function renderPanel(keepScroll = false) {
   panel.innerHTML = html; if (!keepScroll) panel.scrollTop = 0;
 }
 panel.addEventListener('toggle', (e) => { if (sel && e.target.isConnected) sel.bodyOpen = e.target.open; }, true);
+const peekOf = (e) => { const t = e.target.closest?.('[data-rel]'); return t && sel?.kind === 'sym' ? { sym: +t.dataset.sym, rel: t.dataset.rel } : null; };
+const setPeek = (v) => { if (v?.sym !== peek?.sym) { peek = v; dirty = true; } };
+panel.addEventListener('mouseover', (e) => setPeek(peekOf(e)));
+panel.addEventListener('focusin', (e) => setPeek(peekOf(e)));
+panel.addEventListener('mouseleave', () => setPeek(null));
+panel.addEventListener('focusout', () => setPeek(null));
 panel.addEventListener('click', (e) => {
-  const t = e.target.closest('[data-sym],[data-file],[data-node],[data-back],[data-close],[data-at]');
+  const t = e.target.closest('[data-sym],[data-file],[data-node],[data-back],[data-close],[data-at],[data-trail]');
   if (!t) return;
+  if (t.dataset.trail) { if (t.dataset.trail === 'back') backToOrigin(); else stepTrail(t.dataset.trail === 'next' ? 1 : -1); return; }
+  if (t.dataset.rel && sel?.kind === 'sym') { walkTo(+t.dataset.sym, t.dataset.rel); return; }
   if (t.dataset.at) { goToLine(...t.dataset.at.split(':').map(Number)); return; }
   if ('close' in t.dataset) { history = []; select(null, { push: false }); return; }
   if ('back' in t.dataset) { const h = history.pop(); if (h) { sel = h.sel; renderPanel(); flyTo(h.view); } return; }
@@ -1100,10 +1509,13 @@ panel.addEventListener('click', (e) => {
 // ---------------------------------------------------------------- identifiers: click any name in the code
 // The word under a world position, once the code is big enough to read. Comments, plain strings and keywords don't count.
 function wordAt(wx, wy, node) {
-  if (!node || node.type !== 'file' || LH * view.z < 6) return null;
-  const line = Math.floor((wy - node.ay - node.bodyTop) / LH), col = Math.floor((wx - node.ax - PAD - GUT) / CW);
+  if (!node || node.type !== 'file' || LH * node.s * view.z < 6) return null;
+  const x = (wx - node.ax - node.left) / node.s, c = clamp(Math.floor(x / node.colW), 0, node.pc - 1);
+  const row = Math.floor((wy - node.ay - node.bodyTop) / (LH * node.s));
+  if (row < 0 || row >= node.ph) return null;
+  const line = c * node.ph + row, col = Math.floor((x - c * node.colW - GUT) / CW);
   const text = node.f.lines[line];
-  if (text === undefined || col < 0 || col >= Math.min(text.length, CLIP)) return null;
+  if (text === undefined || col < 0 || col >= Math.min(text.length, node.cols)) return null;
   for (const m of text.matchAll(/#?[A-Za-z_$][\w$]*/g)) {
     if (col < m.index || col >= m.index + m[0].length) continue;
     if (kwOf(node.f).has(m[0]) || (LIT.has(m[0]) && m[0] !== 'this') || /\d/.test(text[m.index - 1] || '')) return null;
@@ -1140,8 +1552,8 @@ async function inspectWord(w, { jump = false } = {}) {
 function goToLine(fi, line, col = 0) {
   const n = fileNodes[fi];
   if (!n.vis) setChecked(n, true);
-  const x = n.tax + PAD + GUT + Math.max(0, col - 40) * CW - GUT;
-  flyTo(fitRect({ x: Math.max(n.tax, x), y: n.tay + n.bodyTop + (line - 7) * LH, w: Math.min(n.tw, 84 * CW), h: 15 * LH }, { pad: 1.05, maxZ: 1.6 }));
+  const at = lineXY(n, line), x = n.tax + (at.x - n.ax) + (Math.max(0, col - 40) * CW - GUT) * n.s;
+  flyTo(fitRect({ x: Math.max(n.tax, x), y: n.tay + (at.y - n.ay) - 7 * LH * n.s, w: Math.min(n.tw, 84 * CW * n.s), h: 15 * LH * n.s }, { pad: 1.05, maxZ: 1.6 / n.s }));
 }
 
 // The import statement that brought `name` into this file: works even when the package itself can't be found.
@@ -1307,9 +1719,9 @@ function refHtml(nav) {
 function drawRefSelection() {
   const mark = (fi, line, col, len, color, strong) => {
     const n = fileNodes[fi];
-    if (!n.vis || col >= CLIP) return;
-    const x = n.ax + PAD + GUT + col * CW, y = n.ay + n.bodyTop + line * LH;
-    const w = Math.max(len * CW, px(6)), h = Math.max(LH, px(4));
+    if (!n.vis || col >= n.cols) return;
+    const at = lineXY(n, line), x = at.x + col * CW * n.s, y = at.y;
+    const w = Math.max(len * CW * n.s, px(6)), h = Math.max(LH * n.s, px(4));
     ctx.fillStyle = color + '38'; ctx.strokeStyle = color; ctx.lineWidth = px(strong ? 2.5 : 1.2);
     rr(x - 2, y + 1, w + 4, h - 2, 4); ctx.fill(); ctx.stroke();
   };
@@ -1323,7 +1735,9 @@ let flowMarks = null; // { flow, steps: [{ id, fi, from, to, n, next }], on }
 const PROVEN = new Set(['calls', 'uses', 'same function', 'returns', 'sequence']);
 const stepBox = (s) => {
   const n = fileNodes[s.fi];
-  return n?.vis ? { x: n.ax + PAD, y: n.ay + n.bodyTop + s.from * LH, w: n.tw - PAD * 2, h: Math.max((s.to - s.from + 1) * LH, px(5)) } : null;
+  if (!n?.vis) return null;
+  const r = spanRects(n, s.from, s.to, PAD)[0];
+  return { ...r, h: Math.max(r.h, px(5)) };
 };
 // an arrow from a step to the next: dashed when the link is not proven. Widths stay the same on screen at any zoom.
 function drawLink(a, b, proven) {
@@ -1393,8 +1807,9 @@ function showStep(flow, index) {
   history = []; select(null, { push: false }); // the map needs the room
   const s = flowMarks.steps[index], n = fileNodes[s.fi];
   if (!n) return;
-  const lines = Math.max(s.to - s.from + 9, 16);
-  flyTo(fitRect({ x: n.tax, y: n.tay + n.bodyTop + ((s.from + s.to + 1) / 2) * LH - (lines / 2) * LH, w: Math.min(n.tw, 80 * CW), h: lines * LH }, { pad: 1.05, maxZ: 1.6 }));
+  const lines = Math.max(s.to - s.from + 9, 16), r = spanRects(n, s.from, s.to, 0)[0];
+  const x = n.tax + (r.x - n.ax), y = n.tay + (r.y - n.ay) + r.h / 2 - (lines / 2) * LH * n.s;
+  flyTo(fitRect({ x, y, w: Math.min(n.tw, 80 * CW * n.s), h: lines * LH * n.s }, { pad: 1.05, maxZ: 1.6 / n.s }));
 }
 const clearFlow = () => setFlow(null);
 const showHop = (file, line) => { const fi = fileByPath.get(file); if (fileNodes[fi]) goToLine(fi, line); };
@@ -1454,7 +1869,7 @@ cv.addEventListener('pointermove', (e) => {
   const word = overTag ? null : wordAt(wx, wy, p.node);
   if (word?.fi !== hoverWord?.fi || word?.line !== hoverWord?.line || word?.col !== hoverWord?.col) { hoverWord = word; dirty = true; }
   const tip = $('#tip');
-  if (p.node?.type === 'file' && LH * view.z >= 6) tip.hidden = true; // reading code: no box in the way
+  if (p.node?.type === 'file' && LH * p.node.s * view.z >= 6) tip.hidden = true; // reading code: no box in the way
   else if (item?.type === 'dir') { // what is under the pointer is not drawn at this size: name the box
     tip.textContent = `${item.path}/`; tip.hidden = false; tip.style.left = Math.min(e.clientX + 14, W - 360) + 'px'; tip.style.top = e.clientY + 14 + 'px';
   } else if (p.sym && p.sym.k !== 'module') {
@@ -1470,9 +1885,9 @@ cv.addEventListener('pointermove', (e) => {
 cv.addEventListener('pointerleave', () => { $('#tip').hidden = true; if (hoverNode) { hoverNode = null; dirty = true; } });
 cv.addEventListener('pointerup', (e) => {
   const wasDrag = drag && drag.moved; drag = null; cv.classList.remove('dragging');
-  if (wasDrag) return;
+  if (wasDrag) { keepInView(true); return; }
   const hit = tagAt(e.clientX, e.clientY);
-  if (hit) { setChecked(hit.n, false); return; }
+  if (hit) { if (hit.go) flyTo(fitRect(nodeRect(hit.go), { pad: 1.1, maxZ: 2.2 })); else setChecked(hit.n, false); return; }
   const [wx, wy] = toWorld(e.clientX, e.clientY);
   const p = pick(wx, wy);
   if (!p.node) { select(null); return; }
@@ -1487,8 +1902,8 @@ cv.addEventListener('dblclick', (e) => {
   const [wx, wy] = toWorld(e.clientX, e.clientY);
   const p = pick(wx, wy);
   if (!p.node || wordAt(wx, wy, p.node)) return;
-  const target = p.sym ? symRect(p.sym) : nodeRect(p.node);
-  flyTo(fitRect(target, { pad: 1.2, maxZ: 2.4 }));
+  const target = p.sym ? bounds(symRects(p.sym)) : nodeRect(p.node);
+  flyTo(fitRect(target, { pad: 1.2, maxZ: 2.4 / (p.node.s || 1) }));
 });
 cv.addEventListener('wheel', (e) => {
   e.preventDefault(); tween = null; if (anim) anim.anchor = null;
@@ -1496,14 +1911,14 @@ cv.addEventListener('wheel', (e) => {
   const f = Math.exp(-dy * (e.ctrlKey ? 0.01 : 0.0016));
   const nz = clamp(view.z * f, minZ, 60), r = nz / view.z;
   view.tx = e.clientX - (e.clientX - view.tx) * r; view.ty = e.clientY - (e.clientY - view.ty) * r; view.z = nz;
-  dirty = true;
+  keepInView(); dirty = true;
 }, { passive: false });
 
 // ---------------------------------------------------------------- search
 const q = $('#q'), results = $('#results'); let hits = [], hitIdx = 0;
 function search(text) {
   text = text.trim().toLowerCase();
-  if (!text) { results.hidden = true; hits = []; q.setAttribute('aria-expanded', 'false'); return; }
+  if (!text) { startHere(); return; }
   const scored = [];
   for (const s of S) {
     if (s.k === 'module' || !fileNodes[s.f].vis) continue;
@@ -1517,10 +1932,23 @@ function search(text) {
   }
   scored.sort((a, b) => a.score - b.score);
   hits = scored.slice(0, 14); hitIdx = 0;
-  results.innerHTML = hits.map((h, i) => h.sym
-    ? `<div class="res ${i ? '' : 'on'}" role="option" id="opt${i}" aria-selected="${!i}" data-i="${i}"><span style="color:${KIND_COLOR[h.sym.k]};font-family:var(--mono)">${esc(h.sym.n)}</span><span class="chip">${h.sym.k}</span><span class="p">${esc(fileLabel(h.sym))}</span></div>`
-    : `<div class="res ${i ? '' : 'on'}" role="option" id="opt${i}" aria-selected="${!i}" data-i="${i}"><span style="font-family:var(--mono)">${esc(h.file.name)}</span><span class="chip">file</span><span class="p">${esc(h.file.path)}</span></div>`).join('') || '<div class="res" role="option" aria-disabled="true"><span style="color:var(--dim)">no matches</span></div>';
-  results.hidden = false; q.setAttribute('aria-expanded', 'true'); q.setAttribute('aria-activedescendant', hits.length ? 'opt0' : '');
+  results.innerHTML = hits.map(hitHtml).join('') || '<div class="res" role="option" aria-disabled="true"><span style="color:var(--dim)">no matches</span></div>';
+  showResults();
+}
+const hitHtml = (h, i) => `<div class="res ${i ? '' : 'on'}" role="option" id="opt${i}" aria-selected="${!i}" data-i="${i}">${h.sym
+  ? `<span style="color:${KIND_COLOR[h.sym.k]};font-family:var(--mono)">${esc(h.sym.n)}</span><span class="chip">${h.note || h.sym.k}</span><span class="p">${esc(fileLabel(h.sym))}</span>`
+  : `<span style="font-family:var(--mono)">${esc(h.file.name)}</span><span class="chip">file</span><span class="p">${esc(h.file.path)}</span>`}</div>`;
+function showResults() { results.hidden = false; q.setAttribute('aria-expanded', 'true'); q.setAttribute('aria-activedescendant', hits.length ? 'opt0' : ''); }
+// the files the program starts in, and the functions most others lean on
+function startHere() {
+  const starts = startFiles(root, (fi) => importsOut[fi].length && !importsIn[fi].length, 4).map((n) => ({ file: n }));
+  const used = S.filter((s) => (s.k === 'function' || s.k === 'method') && symVis(s.i) && s.callers.size > 2)
+    .sort((a, b) => b.callers.size - a.callers.size).slice(0, 8).map((s) => ({ sym: s, note: `used in ${s.callers.size}` }));
+  hits = [...starts, ...used]; hitIdx = 0;
+  const html = hits.map(hitHtml);
+  results.innerHTML = (starts.length ? '<div class="group">Starts at</div>' + html.slice(0, starts.length).join('') : '')
+    + (used.length ? '<div class="group">Most used</div>' + html.slice(starts.length).join('') : '');
+  showResults();
 }
 function chooseHit(i) {
   const h = hits[i]; if (!h) return;
@@ -1532,22 +1960,30 @@ q.addEventListener('keydown', (e) => {
   if (e.key === 'Enter') chooseHit(hitIdx);
   else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault(); hitIdx = clamp(hitIdx + (e.key === 'ArrowDown' ? 1 : -1), 0, hits.length - 1);
-    [...results.children].forEach((c, i) => { c.classList.toggle('on', i === hitIdx); c.setAttribute('aria-selected', i === hitIdx); });
+    results.querySelectorAll('.res').forEach((c, i) => { c.classList.toggle('on', i === hitIdx); c.setAttribute('aria-selected', i === hitIdx); });
     q.setAttribute('aria-activedescendant', 'opt' + hitIdx);
   } else if (e.key === 'Escape') q.blur();
 });
 results.addEventListener('mousedown', (e) => { const t = e.target.closest('.res[data-i]'); if (t) chooseHit(+t.dataset.i); });
 
-function zoomBy(f) { const nz = clamp(view.z * f, minZ, 60), cx = cxView(), cy = H / 2, r = nz / view.z; view.tx = cx - (cx - view.tx) * r; view.ty = cy - (cy - view.ty) * r; view.z = nz; tween = null; dirty = true; }
+function zoomBy(f) { const nz = clamp(view.z * f, minZ, 60), cx = cxView(), cy = H / 2, r = nz / view.z; view.tx = cx - (cx - view.tx) * r; view.ty = cy - (cy - view.ty) * r; view.z = nz; tween = null; keepInView(); dirty = true; }
 cv.addEventListener('keydown', (e) => {
   const step = 80;
   const k = e.key;
   if (k === 'ArrowLeft' && !e.altKey) view.tx += step; else if (k === 'ArrowRight') view.tx -= step;
   else if (k === 'ArrowUp') view.ty += step; else if (k === 'ArrowDown') view.ty -= step;
   else if (k === '+' || k === '=') zoomBy(1.3); else if (k === '-' || k === '_') zoomBy(1 / 1.3);
+  else if (k === 'Enter') openMiddle();
   else return;
-  e.preventDefault(); tween = null; dirty = true;
+  e.preventDefault(); if (k !== 'Enter') { tween = null; keepInView(); } dirty = true;
 });
+// the function or file in the middle of the screen, or the folder there opened up
+function openMiddle() {
+  const p = pick(...toWorld(cxView(), H / 2));
+  if (p.sym) select({ kind: 'sym', i: p.sym.i }, { fly: true });
+  else if (p.node?.type === 'file') select({ kind: 'file', n: p.node }, { fly: true });
+  else if (p.node) flyTo(fitRect(nodeRect(p.node), { pad: 1.05, maxZ: 2.2 }));
+}
 addEventListener('keydown', (e) => {
   if (['INPUT', 'TEXTAREA', 'SELECT'].includes(e.target.tagName) || e.ctrlKey || e.metaKey) return;
   if (e.key === 'e') toggleExplorer();
@@ -1556,7 +1992,7 @@ addEventListener('keydown', (e) => {
   else if (e.key === 'r' && !e.ctrlKey && !e.metaKey && !e.altKey) refresh();
   else if (e.key === '/') { e.preventDefault(); showView('search'); q.focus(); q.select(); }
   else if (e.key === '0') goHome();
-  else if (e.key === 'Escape') { history = []; select(null, { push: false }); clearFlow(); chat.forget(); }
+  else if (e.key === 'Escape') { if (trail) { backToOrigin(); return; } history = []; select(null, { push: false }); clearFlow(); chat.forget(); }
   else if (e.key === 'ArrowLeft' && e.altKey) { const h = history.pop(); if (h) { sel = h.sel; renderPanel(); flyTo(h.view); } }
 });
 $('#home').onclick = goHome;
@@ -1592,6 +2028,9 @@ function syncExplorer() {
     if (n.type === 'dir') document.getElementById('ct' + n.id).textContent = n.cOn === n.cTot ? n.cTot : `${n.cOn}/${n.cTot}`;
   }
   $('#exsum').textContent = `${root.cOn} of ${root.cTot} files shown`;
+  const held = compiled.filter((f) => !f.checked).length;
+  $('#excompiled').hidden = !held;
+  $('#excompiled').textContent = `${held} compiled file${held === 1 ? '' : 's'} hidden · show`;
 }
 function setChecked(n, v) {
   (function f(x) { if (x.type === 'file') x.f.checked = v; else x.children.forEach(f); })(n);
@@ -1607,10 +2046,11 @@ exTree.addEventListener('click', (e) => {
   } else if (go) {
     const n = nodeOf[+go.dataset.go];
     if (!n.vis) setChecked(n, true);
-    select(n.type === 'file' ? { kind: 'file', n } : { kind: 'dir', n }, { push: true });
+    if (sel) select(null);
     flyTo(fitRect({ x: n.tax, y: n.tay, w: n.tw, h: n.th }, { pad: 1.15, maxZ: 2.2 }));
   }
 });
+$('#excompiled').onclick = () => { for (const f of compiled) f.checked = true; syncExplorer(); relayout(); };
 $('#exall').onclick = () => setChecked(root, true);
 $('#exnone').onclick = () => setChecked(root, false);
 $('#exq').addEventListener('input', (e) => {
@@ -1627,15 +2067,18 @@ $('#exq').addEventListener('input', (e) => {
   })(root);
 });
 // ---- the side panel shows one view at a time, picked on the rail
-function showView(name, open = true) {
+function showView(name, open = true, keep = true) {
+  if (open && sel && name !== 'chat' && !(view_ === 'chat')) { history = []; select(null, { push: false }); }
   view_ = name; explorerOpen = open; exPanel.hidden = !open; exPanel.classList.toggle('wide', name === 'chat'); dirty = true;
   for (const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed', open && b.dataset.view === name);
   for (const p of document.querySelectorAll('[data-pane]')) p.hidden = p.dataset.pane !== name;
+  if (sel) renderPanel(true);
+  if (name === 'search' && !q.value) search('');
   if (name === 'settings') $('#setdetails').checked = !panelHidden;
-  localStorage.setItem('codemap.view', name); localStorage.setItem('codemap.hideSidebar', open ? '0' : '1');
+  if (keep) { localStorage.setItem('codemap.view', name); localStorage.setItem('codemap.hideSidebar', open ? '0' : '1'); }
 }
 // picking the view that is already open closes the panel
-const toggleView = (name) => showView(name, !(explorerOpen && view_ === name));
+const toggleView = (name) => showView(name, (sel && !panelRight()) || !(explorerOpen && view_ === name));
 const toggleExplorer = () => toggleView('files');
 for (const b of document.querySelectorAll('[data-view]')) b.onclick = () => { toggleView(b.dataset.view); if (explorerOpen && b.dataset.view === 'search') q.focus(); if (explorerOpen && b.dataset.view === 'chat') chat.focus(); };
 mountServers($('#servers'));
@@ -1697,13 +2140,15 @@ $('#refresh').onclick = refresh;
 // ---------------------------------------------------------------- go
 buildTree();
 const place = savedPlace();
+const compiled = compiledFiles();
 if (place) { const hidden = new Set(place.hidden); for (const file of G.files) file.checked = !hidden.has(file.p); }
+else for (const file of compiled) file.checked = false;
 relayout({ first: true });
 buildExplorer(); syncExplorer();
-showView(view_, localStorage.getItem('codemap.hideSidebar') !== '1');
+showView(view_, innerWidth > 700 && localStorage.getItem('codemap.hideSidebar') !== '1', innerWidth > 700);
 resize();
 Object.assign(view, homeView());
 minZ = view.z * 0.5;
 if (place) returnTo(place);
-window.__codemap = { view, S, G, root, select, relayout, setChecked, get anim() { return anim; }, get tagHits() { return tagHits; }, flyTo, fitRect, symRect, fileNodes, get sel() { return sel; } }; // handy for debugging
+window.__codeglobe = { view, S, G, root, select, relayout, setChecked, get anim() { return anim; }, get tagHits() { return tagHits; }, flyTo, fitRect, symRect, fileNodes, get sel() { return sel; } }; // handy for debugging
 requestAnimationFrame(loop);

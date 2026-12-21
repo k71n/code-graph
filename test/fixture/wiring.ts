@@ -42,3 +42,8 @@ export class Child extends Base {
     super('child')
   }
 }
+
+declare function onCall(fn: () => void): unknown;
+declare function httpsCallable(functions: unknown, name: string): () => void;
+export const removeThing = onCall(() => {});
+export function removeClient() { return httpsCallable(null, 'removeThing'); }

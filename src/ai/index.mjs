@@ -13,7 +13,7 @@ export const PROVIDERS = {
   openai: { name: 'OpenAI', model: 'gpt-6.1-sol', env: ['OPENAI_API_KEY'] },
 };
 
-const configFile = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'codemap', 'config.json');
+const configFile = path.join(process.env.XDG_CONFIG_HOME || path.join(os.homedir(), '.config'), 'codeglobe', 'config.json');
 const load = () => { try { return { provider: 'subscription', models: {}, keys: {}, ...JSON.parse(fs.readFileSync(configFile, 'utf8')) }; } catch { return { provider: 'subscription', models: {}, keys: {} }; } };
 function save(config) {
   fs.mkdirSync(path.dirname(configFile), { recursive: true, mode: 0o700 });

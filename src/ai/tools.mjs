@@ -7,9 +7,9 @@ const MAX_LINES = 200, MAX_STEPS = 12, MAX_STEP_LINES = 30, MAX_DEPTH = 6, MAX_A
 // words that lead back to the surrounding class or are part of the language: sharing one links nothing
 const NOT_NAMES = new Set('this super self constructor new return await async const let var if else for of in function class extends implements export import from true false null undefined'.split(' '));
 
-export const SYSTEM = `You help the user understand the codebase that is open in codemap, a zoomable map of the code.
+export const SYSTEM = `You help the user understand the codebase that is open in CodeGlobe, a zoomable map of the code.
 Investigate with the tools before answering; never guess file names, line numbers or behaviour.
-When the user asks how something works, or asks to see a flow, find the code path and then call show_flow: it draws the steps as code boxes in the chat and highlights them on the map. You send file paths and line ranges only; codemap adds the code itself. Keep each step to the few lines that matter. After show_flow, add at most a short summary and do not repeat the code.
+When the user asks how something works, or asks to see a flow, find the code path and then call show_flow: it draws the steps as code boxes in the chat and highlights them on the map. You send file paths and line ranges only; CodeGlobe adds the code itself. Keep each step to the few lines that matter. After show_flow, add at most a short summary and do not repeat the code.
 The call graph does not see HTTP requests, events, callbacks passed around or database triggers: use search_text to cross those.
 When a tool result says INCOMPLETE, do not count or claim "all" from it: narrow the search first.
 The call graph, can_stop and subtypes come from static analysis of the code: rely on them over your own reading, and fill in with search_text only what they cannot see (framework wiring, events, HTTP).
@@ -45,7 +45,7 @@ export function makeTools(project, emit) {
     return calls.get(i);
   };
 
-  // What ties one step to the next, as far as codemap can check it itself.
+  // What ties one step to the next, as far as CodeGlobe can check it itself.
   async function linkKind(a, b, via) {
     const from = enclosing(a.fi, a.from), to = enclosing(b.fi, b.from);
     if (from >= 0 && from === to) return { kind: 'same function' };
@@ -182,7 +182,7 @@ export function makeTools(project, emit) {
     emit({ type: 'flow', flow: { title, steps: out.map(({ fi, ...s }) => s) } });
     const open = out.flatMap((s) => s.next.filter((nx) => nx.kind === 'unverified').map((nx) => `${s.id}->${nx.to}`));
     const stops = [capped([...guards], 40), ...setupLines(receivers)].join('\n');
-    return `${guards.size ? `These can stop the flow:\n${stops}\nBefore answering, decide for each permission or configuration check whether THIS path passes it: read the function it tests, the values the class on the path gives it (field initialisers, constructor and super() arguments, subclass overrides) and the arguments passed by the caller. If a check always fails, say first that the flow cannot succeed.\n` : ''}Shown to the user as ${out.length} code boxes.${open.length ? ` Links codemap could not check (labelled "link not checked"): ${open.join(', ')}. Say in one sentence what ties them.` : ''}`;
+    return `${guards.size ? `These can stop the flow:\n${stops}\nBefore answering, decide for each permission or configuration check whether THIS path passes it: read the function it tests, the values the class on the path gives it (field initialisers, constructor and super() arguments, subclass overrides) and the arguments passed by the caller. If a check always fails, say first that the flow cannot succeed.\n` : ''}Shown to the user as ${out.length} code boxes.${open.length ? ` Links CodeGlobe could not check (labelled "link not checked"): ${open.join(', ')}. Say in one sentence what ties them.` : ''}`;
   }
 
   const tool = (name, description, shape, run, short) => ({ name, description, schema: z.object(shape), run, short });

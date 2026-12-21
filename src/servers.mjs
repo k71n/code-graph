@@ -1,4 +1,4 @@
-// The language servers codemap knows about, and how to find each one on this machine.
+// The language servers CodeGlobe knows about, and how to find each one on this machine.
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -36,6 +36,8 @@ export const SERVERS = [
   { id: 'swift', name: 'Swift', icon: 'Sw', color: '#f05138', ext: { swift: 'swift' }, try: [['sourcekit-lsp', []]], probe: ['--help'], install: 'Comes with the Swift toolchain: https://www.swift.org/install' },
   { id: 'php', name: 'PHP', icon: 'PH', color: '#a78bfa', ext: { php: 'php' }, try: [['intelephense', ['--stdio']], ['phpactor', ['language-server']]], install: 'npm install -g intelephense' },
   { id: 'csharp', name: 'C#', icon: 'C#', color: '#c084fc', ext: { cs: 'csharp' }, try: [['csharp-ls', []]], install: 'dotnet tool install --global csharp-ls' },
+  { id: 'terraform', name: 'Terraform', icon: 'Tf', color: '#8c6cf0', ext: { tf: 'terraform', tfvars: 'terraform-vars' }, try: [['terraform-ls', ['serve']]], probe: ['-v'], refs: true, // no call hierarchy: links are read from the text (src/terraform.mjs)
+    install: 'Download terraform-ls from https://releases.hashicorp.com/terraform-ls/ and put it on your PATH, or: brew install hashicorp/tap/terraform-ls' },
   { id: 'ruby', name: 'Ruby', icon: 'Rb', color: '#f87171', ext: { rb: 'ruby' }, try: [['ruby-lsp', []], ['solargraph', ['stdio']]], install: 'gem install ruby-lsp' },
 ];
 

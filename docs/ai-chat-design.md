@@ -7,7 +7,7 @@ a small MCP endpoint in `src/ai/claude.mjs`, so `@modelcontextprotocol/sdk` was 
 
 ## Recommendation in one paragraph
 
-Add an **Ask AI** view to the rail. Write codemap's knowledge (symbols, language server, files) **once, as read-only tools**, and run them under two engines: **LangChain `createAgent`** (which runs on LangGraph) for Anthropic, Google and OpenAI API keys, and **`claude -p`** for a Claude subscription, reaching the same tools over MCP. A flow is a tool call, `show_flow`, where **the model picks line ranges and explains them, and codemap supplies the code and checks each link**. The chat renders it as a card of stacked code boxes. The canvas only highlights and centres.
+Add an **Ask AI** view to the rail. Write CodeGlobe's knowledge (symbols, language server, files) **once, as read-only tools**, and run them under two engines: **LangChain `createAgent`** (which runs on LangGraph) for Anthropic, Google and OpenAI API keys, and **`claude -p`** for a Claude subscription, reaching the same tools over MCP. A flow is a tool call, `show_flow`, where **the model picks line ranges and explains them, and CodeGlobe supplies the code and checks each link**. The chat renders it as a card of stacked code boxes. The canvas only highlights and centres.
 
 ## 1. The problem, split up
 
@@ -28,7 +28,7 @@ Add an **Ask AI** view to the rail. Write codemap's knowledge (symbols, language
 - `--resume <session id>` remembered the earlier turn.
 - Wall time was about 2.3 s with a tool call and 1.5 s without.
 - `CLAUDE_CODE_DISABLE_AUTO_MEMORY=1` turns off Claude Code's own memory.
-- The tool call and its arguments appear in the `stream-json` output, so codemap can render from them.
+- The tool call and its arguments appear in the `stream-json` output, so CodeGlobe can render from them.
 
 **From documentation:**
 
@@ -155,13 +155,13 @@ After Refresh, symbol ids change. A flow keeps file, lines and the code it showe
 
 - Provider: Claude subscription, Anthropic API, Google, OpenAI.
 - Model: a text field with a per-provider default.
-- API key per provider, saved by the server in `~/.config/codemap/config.json` (mode 0600). The browser can set or clear it but never read it back. Environment variables work too.
+- API key per provider, saved by the server in `~/.config/codeglobe/config.json` (mode 0600). The browser can set or clear it but never read it back. Environment variables work too.
 - "Claude subscription" shows whether `claude` is installed and signed in.
 
 ### Running `claude -p` safely
 
 - Working directory: an empty temporary folder, never the repo.
-- Flags: `--tools "" --strict-mcp-config --setting-sources "" --permission-mode dontAsk`, with only codemap's tools allowed.
+- Flags: `--tools "" --strict-mcp-config --setting-sources "" --permission-mode dontAsk`, with only CodeGlobe's tools allowed.
 - Environment: disable auto-memory, and remove `ANTHROPIC_API_KEY` so it uses the subscription rather than billing a key.
 - The message goes in on stdin, never through a shell string.
 
@@ -174,7 +174,7 @@ After Refresh, symbol ids change. A flow keeps file, lines and the code it showe
 | Confident but wrong flow | You trust a false picture | Real code only, verified/inferred labels, click to check |
 | A long agent loop | Slow, costly | Cap tool rounds and result sizes, Stop button |
 | `claude -p` flags change | Subscription engine breaks | Check the `init` event lists only our tools, else refuse |
-| Distributing codemap with the subscription option | Terms problem | Fine for your own use as I read it; ask Anthropic before publishing. Not legal advice |
+| Distributing CodeGlobe with the subscription option | Terms problem | Fine for your own use as I read it; ask Anthropic before publishing. Not legal advice |
 | Model output as HTML | Script injection into a server that reads your disk | Small markdown renderer that escapes everything; check `Origin` on POST |
 
 ## 6. Build order

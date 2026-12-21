@@ -7,7 +7,7 @@ const api = async (url, body) => {
   return r.json();
 };
 // the page is read from disk on every load but the server is not: an older one does not know the chat
-const failure = async (r) => (r.status === 404 ? 'This codemap server is older than the page. Stop it and start it again (npm start).' : (await r.json().catch(() => ({}))).error || r.statusText);
+const failure = async (r) => (r.status === 404 ? 'This CodeGlobe server is older than the page. Stop it and start it again (npm start).' : (await r.json().catch(() => ({}))).error || r.statusText);
 
 // A little markdown, built from escaped text only: nothing the model writes can become markup of its own.
 const inline = (s) => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<b>$1</b>');

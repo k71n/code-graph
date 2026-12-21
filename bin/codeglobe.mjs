@@ -15,13 +15,15 @@ const jsonOut = flag('--json', null);
 const eager = args.includes('--eager'); if (eager) args.splice(args.indexOf('--eager'), 1);
 const target = args.find((a) => !a.startsWith('-'));
 if (args.includes('-h') || args.includes('--help')) {
-  console.log('usage: codemap [folder] [--port 4747] [--json graph.json] [--eager]\n\nAnalyzes a project with a real language server and serves an explorable map.\nWithout a folder, pick one in the browser.');
+  console.log('usage: codeglobe [folder] [--port 4747] [--json graph.json] [--eager]\n\nAnalyzes a project with a real language server and serves an explorable map.\nWithout a folder, pick one in the browser.');
   process.exit(0);
 }
 
-const log = (m) => console.error(`[codemap] ${m}`);
+const log = (m) => console.error(`[codeglobe] ${m}`);
 const MAX_FILES = 10_000; // stops a stray pick of / or your home folder from running forever
 const expand = (p) => path.resolve(p.replace(/^~(?=$|\/)/, os.homedir()));
+// what a person can act on, instead of the system's own words
+const plain = (e) => (e.code === 'ENOENT' ? `Folder not found: ${e.path}` : e.code === 'EACCES' || e.code === 'EPERM' ? `No permission to open: ${e.path}` : e.message);
 let current = null; // { graph, body, query, close, gen }
 let gen = 0;
 const job = { loading: null, message: '', error: null };
@@ -51,7 +53,7 @@ async function load(dir, opts = {}) {
 if (target) await load(expand(target));
 
 const webDir = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'web');
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css' };
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml' };
 const json = (res, code, obj) => { res.writeHead(code, { 'content-type': 'application/json' }); res.end(JSON.stringify(obj)); };
 const readBody = async (req, limit = 10_000) => { let s = ''; req.setEncoding('utf8'); for await (const c of req) { s += c; if (s.length > limit) throw new Error('request too large'); } return JSON.parse(s); };
 // The server can read any folder, so only answer to our own page: a foreign Host means DNS rebinding.
@@ -90,7 +92,7 @@ http.createServer(async (req, res) => {
       const dir = expand(u.searchParams.get('path') || os.homedir());
       const dirs = fs.readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.') && e.name !== 'node_modules').map((e) => e.name).sort((a, b) => a.localeCompare(b));
       return json(res, 200, { path: dir, parent: path.dirname(dir) === dir ? null : path.dirname(dir), dirs });
-    } catch (e) { return json(res, 400, { error: e.message }); }
+    } catch (e) { return json(res, 400, { error: plain(e) }); }
   }
   if (url === '/api/load') {
     // requiring JSON forces a CORS preflight, so other sites cannot trigger a load
@@ -103,7 +105,7 @@ http.createServer(async (req, res) => {
       if (!fs.statSync(dir).isDirectory()) return json(res, 400, { error: `not a folder: ${dir}` });
       load(dir, { maxFiles: dir === current?.graph.rootAbs ? Infinity : MAX_FILES }).catch(() => {}); // progress and errors are reported by /api/status
       return json(res, 202, { ok: true });
-    } catch (e) { return json(res, 400, { error: e.message }); }
+    } catch (e) { return json(res, 400, { error: plain(e) }); }
   }
   if (url === '/api/inspect') { // hover + definition + references for the identifier at file/line/column
     const [v, fi, line, col] = ['v', 'f', 'l', 'c'].map((k) => Number(u.searchParams.get(k)));
@@ -132,6 +134,6 @@ http.createServer(async (req, res) => {
   if (!file.startsWith(webDir) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); return res.end('not found'); }
   res.writeHead(200, { 'content-type': types[path.extname(file)] || 'application/octet-stream', 'cache-control': 'no-store' });
   fs.createReadStream(file).pipe(res);
-}).listen(port, '127.0.0.1', () => console.error(`[codemap] open http://localhost:${port}`));
+}).listen(port, '127.0.0.1', () => console.error(`[codeglobe] open http://localhost:${port}`));
 
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, async () => { await current?.close(); process.exit(0); });

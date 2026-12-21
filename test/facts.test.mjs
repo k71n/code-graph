@@ -25,6 +25,7 @@ test('override and base are both possible; super is certain', async () => {
   assert.ok(await edge(run, id('wiring.ts', 'check', 1)));
   assert.equal((await edge(id('wiring.ts', 'check', 1), id('wiring.ts', 'check', 0)))[3], '');
 });
+test('a cloud function called by its name', async () => assert.equal((await edge(id('wiring.ts', 'removeClient'), id('wiring.ts', 'removeThing')))[3], 'name'));
 test('where it can stop', async () => {
   const [stop] = (await p.query(id('wiring.ts', 'check', 0))).stops;
   assert.equal(stop.when, '!this.allowed.includes(role)');

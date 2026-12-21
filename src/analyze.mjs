@@ -5,9 +5,10 @@ import path from 'node:path';
 import ts from 'typescript';
 import { LspClient, toUri, fromUri } from './lsp.mjs';
 import { serverById, languageOf, locate } from './servers.mjs';
+import { terraformLinks } from './terraform.mjs';
 import { analyzeCalls } from './facts.mjs';
 
-const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.nuxt', 'coverage', '.turbo', '.cache', '.svn', '.vercel', '__pycache__', 'target', 'vendor', 'venv', 'Pods']);
+const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', 'build', 'out', '.next', '.nuxt', 'coverage', '.turbo', '.cache', '.svn', '.vercel', '__pycache__', '.terraform', 'target', 'vendor', 'venv', 'Pods']);
 const MAX_FILE_BYTES = 300_000;
 
 const SK = { Module: 2, Namespace: 3, Class: 5, Method: 6, Property: 7, Field: 8, Constructor: 9, Enum: 10, Interface: 11, Function: 12, Variable: 13, Constant: 14, Object: 19, Struct: 23 };
@@ -194,6 +195,9 @@ export async function analyze(rootArg, { log = () => {}, concurrency = 24, eager
     const eachSite = (c, fn) => { const rs = c.fromRanges?.length ? c.fromRanges : [null]; for (const r of rs) fn(r ? r.start.line : undefined); };
     const fileIdxOfUri = (u) => { try { return byAbs.get(fromUri(u)); } catch { return undefined; } };
 
+    // A server with no call hierarchy (Terraform): the links are read from the text (src/terraform.mjs)
+    const worked = symbols.map((_, i) => i).filter((i) => symbols[i].kind !== 'module' && serverById.get(files[symbols[i].file].server)?.refs);
+    if (worked.length) terraformLinks(files, symbols, worked, addEdge);
     // Edges for every symbol up front are slow on big projects (one language-server request per function), so by
     // default they are looked up lazily when you click a symbol. --eager precomputes them all.
     if (eager) {
@@ -247,6 +251,10 @@ export async function analyze(rootArg, { log = () => {}, concurrency = 24, eager
       const s = symbols[si];
       if (!s || s.kind === 'module') return { callers: [], callees: [], supported: false, ms: 0 };
       const f = files[s.file], t0 = Date.now();
+      if (serverById.get(f.server)?.refs) { // links were found up front
+        const pick = (side) => [...edges].filter(([k]) => Number(k.split('>')[side]) === si).map(([k, e]) => [Number(k.split('>')[1 - side]), e.n, [...e.lines].slice(0, 8)]);
+        return { callers: pick(1), callees: pick(0), self: 0, supported: true, ms: 0 };
+      }
       const items = await request(f, 'textDocument/prepareCallHierarchy', { textDocument: { uri: toUri(f.abs) }, position: s.sel });
       if (!items || !items.length) return { callers: [], callees: [], supported: false, ms: Date.now() - t0 };
       const [out, inc] = await Promise.all([
@@ -401,7 +409,7 @@ export async function analyze(rootArg, { log = () => {}, concurrency = 24, eager
     }
   });
 
-  // ---- TypeScript and JavaScript: codemap's own call graph replaces the language server's (src/facts.mjs) ----
+  // ---- TypeScript and JavaScript: CodeGlobe's own call graph replaces the language server's (src/facts.mjs) ----
   const typed = files.map((f, fi) => ({ abs: f.abs, fi, server: f.server })).filter((f) => f.server === 'typescript');
   let subtypes = () => [], setup = () => [], ownCalls = [], stops = {};
   if (typed.length && !lspOnly) try {

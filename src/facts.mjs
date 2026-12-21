@@ -1,4 +1,4 @@
-// codemap's own static analysis for TypeScript and JavaScript. The TypeScript compiler parses and resolves names;
+// CodeGlobe's own static analysis for TypeScript and JavaScript. The TypeScript compiler parses and resolves names;
 // the graph is built here:
 //   - direct calls, `new`, getters and setters, JSX components
 //   - calls on interfaces and base classes, followed to every override (class hierarchy analysis)
@@ -16,7 +16,7 @@ const short = (s, n = 90) => { const t = s.replace(/\s+/g, ' ').trim(); return t
 
 /**
  * @param files     [{ abs, fi }] the TypeScript/JavaScript files
- * @param symbolAt  (fi, line, character) -> codemap symbol whose name starts there, or undefined
+ * @param symbolAt  (fi, line, character) -> CodeGlobe symbol whose name starts there, or undefined
  * @param moduleOf  (fi) -> the symbol that stands for code outside any function
  */
 export function analyzeCalls({ files, options, symbolAt, moduleOf }) {
@@ -25,7 +25,7 @@ export function analyzeCalls({ files, options, symbolAt, moduleOf }) {
   const checker = program.getTypeChecker();
   const sources = program.getSourceFiles().filter((s) => fileIndex.has(s.fileName));
 
-  // ---- declarations and codemap symbols ----------------------------------------------------
+  // ---- declarations and CodeGlobe symbols ----------------------------------------------------
   const symOf = (decl) => {
     // a constructor has no name node; the language server marks it at its keyword
     const name = decl && ts.isConstructorDeclaration(decl) ? decl.getChildren().find((c) => c.kind === ts.SyntaxKind.ConstructorKeyword) : decl?.name ?? (isFn(decl) ? decl : undefined); // the language server marks an anonymous function where it starts
@@ -141,11 +141,18 @@ export function analyzeCalls({ files, options, symbolAt, moduleOf }) {
   const calls = []; // { node, callee, args }
   const reads = []; // getters and setters
   const throwsAt = [];
+  const byName = new Map(); // exported cloud function name -> its declarations
+  const named = []; // [call site, name]: httpsCallable(functions, 'name')
   const property = (type, name) => type?.getProperty?.(name);
   for (const source of sources) visit(source, (n) => {
     if (ts.isVariableDeclaration(n) || ts.isPropertyDeclaration(n) || ts.isParameter(n)) {
       if (n.initializer && ts.isIdentifier(n.name)) flows.push([symbolOf(n.name), n.initializer]);
     }
+    if (ts.isVariableDeclaration(n) && ts.isIdentifier(n.name)) {
+      const init = bare(n.initializer);
+      if (init && ts.isCallExpression(init) && /(^|\.)on(Call|Request)\w*$/.test(init.expression.getText())) byName.set(n.name.text, [...(byName.get(n.name.text) || []), n]);
+    }
+    if (ts.isCallExpression(n) && /(^|\.)httpsCallable$/.test(n.expression.getText()) && n.arguments[1] && ts.isStringLiteralLike(n.arguments[1])) named.push([n, n.arguments[1].text]);
     if (ts.isVariableDeclaration(n) && !ts.isIdentifier(n.name)) {
       const from = ts.isForOfStatement(n.parent?.parent) ? n.parent.parent.expression : n.initializer;
       if (from) visit(n.name, (b) => { if (ts.isBindingElement(b) && ts.isIdentifier(b.name)) flows.push([symbolOf(b.name), from]); });
@@ -222,6 +229,7 @@ export function analyzeCalls({ files, options, symbolAt, moduleOf }) {
     // a function handed to code outside the project (map, useEffect, then) is run by it
     if (!found?.targets.length) for (const arg of c.args) if (!isFn(bare(arg))) for (const t of evaluate(arg)) add(arg, t, 'callback', false);
   }
+  for (const [node, name] of named) for (const d of byName.get(name) || []) add(node, d, 'name', false);
   for (const n of reads) {
     const accessors = (symbolOf(n.name)?.declarations || []).filter((d) => ts.isGetAccessorDeclaration(d) || ts.isSetAccessorDeclaration(d));
     const written = ts.isBinaryExpression(n.parent) && n.parent.left === n && n.parent.operatorToken.kind === ts.SyntaxKind.EqualsToken;

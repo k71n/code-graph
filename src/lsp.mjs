@@ -13,7 +13,7 @@ export class LspClient {
     this.proc.stdout.on('data', (d) => this.#onData(d));
     this.proc.stderr.on('data', (d) => { this.stderr += d; if (this.stderr.length > 20000) this.stderr = this.stderr.slice(-10000); });
     this.exited = false;
-    this.proc.stdin.on('error', () => {}); // writing to a server that died must not crash codemap
+    this.proc.stdin.on('error', () => {}); // writing to a server that died must not crash CodeGlobe
     this.proc.on('error', (e) => { this.stderr += e.message; this.#fail(); });
     this.proc.on('exit', () => this.#fail());
   }

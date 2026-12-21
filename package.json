@@ -1,9 +1,9 @@
 {
-  "name": "codemap",
+  "name": "codeglobe",
   "version": "0.1.0",
   "description": "Turn a TS/JS codebase into an explorable infinite-zoom map, with connections from a real language server",
   "scripts": {
-    "start": "node bin/codemap.mjs",
+    "start": "node bin/codeglobe.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "keywords": [],
@@ -23,6 +23,6 @@
     "zod": "^4.6.7"
   },
   "bin": {
-    "codemap": "bin/codemap.mjs"
+    "codeglobe": "bin/codeglobe.mjs"
   }
 }

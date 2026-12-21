@@ -16,13 +16,13 @@ let workdir = null;
 export const claudeInstalled = () => (process.env.PATH || '').split(path.delimiter).some((d) => d && fs.existsSync(path.join(d, 'claude')));
 
 export function claudeTurn({ text, model, session, port, tools, emit, signal }) {
-  workdir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'codemap-ai-'));
+  workdir ||= fs.mkdtempSync(path.join(os.tmpdir(), 'codeglobe-ai-'));
   const token = randomUUID(), config = path.join(workdir, `mcp-${token}.json`);
   turns.set(token, tools);
-  fs.writeFileSync(config, JSON.stringify({ mcpServers: { codemap: { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
+  fs.writeFileSync(config, JSON.stringify({ mcpServers: { codeglobe: { type: 'http', url: `http://127.0.0.1:${port}/mcp`, headers: { Authorization: `Bearer ${token}` } } } }), { mode: 0o600 });
   const args = ['-p', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
     '--tools', '', '--strict-mcp-config', '--mcp-config', config, '--setting-sources', '', '--permission-mode', 'dontAsk',
-    '--allowedTools', tools.list.map((t) => `mcp__codemap__${t.name}`).join(','), '--system-prompt', SYSTEM];
+    '--allowedTools', tools.list.map((t) => `mcp__codeglobe__${t.name}`).join(','), '--system-prompt', SYSTEM];
   if (model) args.push('--model', model);
   if (session) args.push('--resume', session);
   const env = { ...process.env, CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' };
@@ -45,9 +45,9 @@ export function claudeTurn({ text, model, session, port, tools, emit, signal }) 
       let e; try { e = JSON.parse(line); } catch { return; }
       if (e.session_id) id = e.session_id;
       if (e.type === 'system' && e.subtype === 'init') {
-        const other = (e.tools || []).filter((t) => !t.startsWith('mcp__codemap__'));
-        if (other.length) { failure = `Stopped: claude offered tools codemap did not ask for (${other.join(', ')}).`; stop(); }
-        else if (!e.mcp_servers?.some((s) => s.name === 'codemap' && s.status === 'connected')) { failure = 'claude could not connect to codemap’s tools.'; stop(); }
+        const other = (e.tools || []).filter((t) => !t.startsWith('mcp__codeglobe__'));
+        if (other.length) { failure = `Stopped: claude offered tools CodeGlobe did not ask for (${other.join(', ')}).`; stop(); }
+        else if (!e.mcp_servers?.some((s) => s.name === 'codeglobe' && s.status === 'connected')) { failure = 'claude could not connect to CodeGlobe’s tools.'; stop(); }
       } else if (e.type === 'stream_event' && !e.parent_tool_use_id) {
         const ev = e.event;
         if (ev.type === 'content_block_start' && ev.content_block.type === 'text' && wrote) emit({ type: 'text', text: '\n\n' });
@@ -69,7 +69,7 @@ export async function mcpRequest(authorization, message) {
   if (!tools) return { status: 401 };
   if (message.id === undefined) return { status: 202 }; // a notification
   const reply = (result) => ({ status: 200, body: { jsonrpc: '2.0', id: message.id, result } });
-  if (message.method === 'initialize') return reply({ protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'codemap', version: '0.1.0' } });
+  if (message.method === 'initialize') return reply({ protocolVersion: message.params.protocolVersion, capabilities: { tools: {} }, serverInfo: { name: 'codeglobe', version: '0.1.0' } });
   if (message.method === 'ping') return reply({});
   if (message.method === 'tools/list') return reply({ tools: tools.list.map((t) => ({ name: t.name, description: t.description, inputSchema: z.toJSONSchema(t.schema) })) });
   if (message.method === 'tools/call') {

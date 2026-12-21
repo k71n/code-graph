@@ -3,19 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>codemap</title>
+<title>CodeGlobe</title>
+<link rel="icon" href="/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-<canvas id="c" tabindex="0" role="application" aria-label="Code map. Arrow keys pan, plus and minus zoom. Use search to jump to a symbol; details open in the side panel."></canvas>
+<canvas id="c" tabindex="0" role="application" aria-label="Code map. Arrow keys pan, plus and minus zoom, Enter opens what is in the middle. Use search to jump to a symbol; details open in the side panel."></canvas>
 <div id="live" class="sr" role="status" aria-live="polite"></div>
 
 <nav id="rail" aria-label="Views">
-  <a href="/" id="logo" title="codemap home" aria-label="codemap home"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="8" height="18" rx="1.5"/><rect x="14" y="3" width="7" height="8" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></a>
+  <a href="/" id="logo" title="CodeGlobe home" aria-label="CodeGlobe home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 7.5 1.5 12l3 4.5M19.5 7.5l3 4.5-3 4.500"/><circle cx="12" cy="12" r="5"/><path d="M7 12h10M12 7c-3.200 2.700-3.200 7.300 0 10 3.200-2.700 3.200-7.300 0-10"/></svg></a>
   <button data-view="files" aria-pressed="false" aria-controls="explorer" aria-label="Explorer" title="Explorer (e)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3H8a1 1 0 0 0-1 1v12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V7z"/><path d="M15 3v4h4M4 7v13a1 1 0 0 0 1 1h10"/></svg></button>
   <button data-view="search" aria-pressed="false" aria-controls="explorer" aria-label="Search" title="Search (/)"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="6.5"/><path d="m16 16 4.5 4.5"/></svg></button>
   <button data-view="chat" aria-pressed="false" aria-controls="explorer" aria-label="Ask AI" title="Ask AI (a)"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/><path d="M8 10h8M8 13h5"/></svg></button>
-  <button data-view="servers" aria-pressed="false" aria-controls="explorer" aria-label="Languages" title="Languages"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 5l-3 14"/></svg></button>
+  <button data-view="servers" aria-pressed="false" aria-controls="explorer" aria-label="Language servers" title="Language servers"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="7" rx="1.5"/><rect x="4" y="13" width="16" height="7" rx="1.5"/><path d="M8 7.5h.01M8 16.5h.01"/></svg></button>
   <span></span>
   <button data-view="settings" aria-pressed="false" aria-controls="explorer" aria-label="Settings" title="Settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
 </nav>
@@ -28,6 +29,7 @@
     </div></div>
     <input id="exq" type="search" aria-label="Filter the file list" placeholder="Filter files…" autocomplete="off" spellcheck="false">
     <div class="exsum"><span id="exsum"></span><button id="exall" class="tb">All</button><button id="exnone" class="tb">None</button></div>
+    <button id="excompiled" class="tb" hidden></button>
     <div id="extree"></div>
   </section>
   <section data-pane="search" hidden>
@@ -63,7 +65,7 @@
         <dt>Scroll</dt><dd>zoom</dd><dt>Drag</dt><dd>pan</dd><dt>Click a name</dt><dd>definition and uses</dd>
         <dt>Ctrl + click</dt><dd>go to definition</dd><dt>Double-click</dt><dd>zoom into it</dd>
         <dt><kbd>/</kbd></dt><dd>search</dd><dt><kbd>a</kbd></dt><dd>ask AI</dd><dt><kbd>e</kbd></dt><dd>explorer</dd><dt><kbd>0</kbd></dt><dd>fit all</dd>
-        <dt><kbd>o</kbd></dt><dd>open folder</dd><dt><kbd>r</kbd></dt><dd>refresh</dd><dt><kbd>Alt ←</kbd></dt><dd>back</dd>
+        <dt><kbd>o</kbd></dt><dd>open folder</dd><dt><kbd>r</kbd></dt><dd>refresh</dd><dt><kbd>Alt ←</kbd></dt><dd>back</dd><dt><kbd>Enter</kbd></dt><dd>open the middle of the screen</dd>
       </dl>
     </div>
   </section>
@@ -76,6 +78,7 @@
 
 <footer id="statusbar">
   <nav id="crumbs" aria-label="Location in the code map"></nav>
+  <span class="hint">Scroll to zoom · drag to move · <kbd>/</kbd> where to start · <kbd>0</kbd> fit all</span>
   <button id="flowchip" class="tb" title="Remove the flow from the map" hidden><span></span> ×</button>
   <button id="home" class="tb" title="Fit everything (0)">Fit all</button>
 </footer>

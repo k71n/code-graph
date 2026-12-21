@@ -1,13 +1,13 @@
 # CLAUDE.md
 
-codemap (repo `code-graph`): a local Node server that analyses a folder of source code and serves an infinite-zoom
+CodeGlobe (repo `code-graph`): a local Node server that analyses a folder of source code and serves an infinite-zoom
 canvas map of it, with an AI chat about the code. User-facing behaviour is described in `README.md`.
 
 ## Commands
 
     npm install
     npm start                                   # http://localhost:4747
-    node bin/codemap.mjs <folder> [--port N] [--json out.json] [--eager]
+    node bin/codeglobe.mjs <folder> [--port N] [--json out.json] [--eager]
     npm test                                    # node:test, analyses test/fixture
 
 Needs Node >= 22.22.2. Plain ES modules (`.mjs` on the server, ES modules in the browser); no build step, bundler,
@@ -17,9 +17,10 @@ linter or formatter.
 
 | Path | Role |
 |---|---|
-| `bin/codemap.mjs` | HTTP server, routes, loading and swapping the current project |
+| `bin/codeglobe.mjs` | HTTP server, routes, loading and swapping the current project |
 | `src/analyze.mjs` | Folder → graph (files, symbols, imports, calls) and live queries (`query`, `inspect`, `define`) |
 | `src/facts.mjs` | Own TS/JS call graph and throw conditions, on the TypeScript compiler |
+| `src/terraform.mjs` | Links between Terraform blocks, read from the text (terraform-ls has no call hierarchy) |
 | `src/lsp.mjs` | Minimal LSP client over stdio |
 | `src/servers.mjs` | The known language servers and how to find them |
 | `src/ai/index.mjs` | Chat state, provider settings, `/api/chat`, `/api/ai/config`, `/mcp` |
@@ -27,6 +28,7 @@ linter or formatter.
 | `src/ai/claude.mjs` | Subscription engine: `claude -p` reaching the tools over MCP |
 | `src/ai/langchain.mjs` | API-key engine: LangChain `createAgent` |
 | `web/app.js` | Canvas map: layout, drawing, selection, explorer, search, keys |
+| `web/levels.js` | Folder colours and what a closed folder says (the layout is in `app.js`; the old Boxes view is hidden behind `BOXES` there) |
 | `web/chat.js` | Ask AI view and flow cards |
 | `web/home.*`, `web/picker.js`, `web/servers.js` | Homepage, folder picker, Languages view |
 
